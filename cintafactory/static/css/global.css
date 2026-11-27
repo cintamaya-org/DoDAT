@@ -2831,9 +2831,30 @@ body.wf-board-page {
     z-index: 999;
 }
 
-.dat-modal.open {
+.dat-modal.open,
+.dat-modal[open] {
     visibility: visible;
     opacity: 1;
+}
+
+dialog.dat-modal {
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+}
+
+dialog.dat-modal:not([open]) {
+    display: none;
+}
+
+dialog.dat-modal::backdrop {
+    background: var(--cinta-color-rgba-black-050);
 }
 
 .dat-modal-card {
@@ -2864,7 +2885,8 @@ body.wf-board-page {
     flex-wrap: wrap;
 }
 
-body.dat-modal-open {
+body.dat-modal-open,
+body:has(dialog.dat-modal[open]) {
     overflow: hidden;
 }
 

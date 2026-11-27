@@ -466,8 +466,10 @@ def act_on_node(dat, node_id, actor, *, outcome, attempt_id, request_id, comment
 
 
 def attempt_display_tone(attempt):
-    if attempt.status == REFUSAL_BLOCKED or (
-        attempt.status == "waiting" and any(blocker["code"] != "dependency_pending" for blocker in attempt.blockers)
+    if attempt.status == REFUSAL_BLOCKED:
+        return "blocked"
+    if attempt.status == "waiting" and attempt.blockers and all(
+        blocker["code"] not in {"dependency_pending", "readiness_failed"} for blocker in attempt.blockers
     ):
         return "blocked"
     return attempt.status

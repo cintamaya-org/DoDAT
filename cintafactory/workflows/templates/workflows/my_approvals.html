@@ -2,51 +2,93 @@
 {% load static %}
 {% block title %}Mes approbations{% endblock %}
 {% block page_title %}Mes approbations{% endblock %}
+{% block module_container_class %}wf-board-container my-approvals-page{% endblock %}
 {% block extrahead %}
   {{ block.super }}
   <link rel="stylesheet" href="{% static 'css/workflow_review.css' %}">
+  <script src="{% static 'js/my_approvals.js' %}" defer></script>
 {% endblock %}
 {% block content %}
-  <p>Les approbations sont indépendantes des sections que vous pouvez modifier.</p>
-  <div class="my-approvals__sections">
-    <section class="card cinta-card my-approvals__panel my-approvals__panel--pending" aria-labelledby="pending-approval-title">
-      <div class="card-content">
-        <h2 class="card-title" id="pending-approval-title">Approbation en attente</h2>
-        {% for task in pending_tasks %}
-          {% include 'workflows/partials/my_approval_entry.html' %}
-        {% empty %}
-          <p>Aucune approbation en attente.</p>
-        {% endfor %}
-      </div>
-    </section>
-
-    <section class="card cinta-card my-approvals__panel" aria-labelledby="upcoming-approvals-title">
-      <div class="card-content">
-        <h2 class="card-title" id="upcoming-approvals-title">Approbations à venir</h2>
-        {% for task in tasks %}
-          {% include 'workflows/partials/my_approval_entry.html' %}
-        {% empty %}
-          <p>Aucune approbation à venir.</p>
-        {% endfor %}
-        {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}">Précédent</a>{% endif %}
-        {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}">Suivant</a>{% endif %}
-      </div>
-    </section>
-
-    <section class="card cinta-card my-approvals__panel" aria-labelledby="approval-history-title">
-      <div class="card-content">
-        <h2 class="card-title" id="approval-history-title">Historique des approbations</h2>
-        {% for item in approval_history %}
-          <article class="my-approvals__entry">
-            <h3><a href="{% url 'workflows:graph_detail' item.dat.pk %}#review-{{ item.decision.attempt.node_id }}">{{ item.dat.display_reference }} · {{ item.node_name }}</a></h3>
-            <p><time datetime="{{ item.decision.created_at|date:'c' }}">{{ item.decision.created_at|date:'d/m/Y H:i' }}</time> · {{ item.outcome_label }}</p>
-          </article>
-        {% empty %}
-          <p>Aucune approbation effectuée.</p>
-        {% endfor %}
-        {% if history_page.has_previous %}<a href="?history_page={{ history_page.previous_page_number }}">Précédent</a>{% endif %}
-        {% if history_page.has_next %}<a href="?history_page={{ history_page.next_page_number }}">Suivant</a>{% endif %}
-      </div>
-    </section>
+  <div class="my-approvals__toolbar">
+    <p>Les approbations sont indépendantes des sections que vous pouvez modifier.</p>
+    <button type="button" class="btn waves-effect waves-light cinta-btn-primary" id="open-approval-history" aria-haspopup="dialog" aria-controls="approval-history">
+      <i class="material-icons left" aria-hidden="true">history</i>
+      Historique des approbations
+    </button>
   </div>
+  <div class="wf-board">
+    <div class="vf-dashboard">
+      <section class="column cinta-card cinta-card--pane" aria-labelledby="pending-approval-title">
+        <h2 class="column-title column-title__text" id="pending-approval-title">Approbation en attente</h2>
+        <div class="column-content">
+          {% for task in pending_tasks %}
+            {% include 'workflows/partials/my_approval_entry.html' %}
+          {% empty %}
+            <p>Aucune approbation en attente.</p>
+          {% endfor %}
+        </div>
+      </section>
+
+      <section class="column cinta-card cinta-card--pane" aria-labelledby="upcoming-approvals-title">
+        <h2 class="column-title column-title__text" id="upcoming-approvals-title">Approbations à venir</h2>
+        <div class="column-content">
+          {% for task in tasks %}
+            {% include 'workflows/partials/my_approval_entry.html' %}
+          {% empty %}
+            <p>Aucune approbation à venir.</p>
+          {% endfor %}
+        </div>
+        {% if page_obj.has_other_pages %}
+          <nav class="my-approvals__pagination" aria-label="Pagination des approbations">
+            {% if page_obj.has_previous %}<a href="{% querystring page=page_obj.previous_page_number %}">Précédent</a>{% endif %}
+            {% if page_obj.has_next %}<a href="{% querystring page=page_obj.next_page_number %}">Suivant</a>{% endif %}
+          </nav>
+        {% endif %}
+      </section>
+    </div>
+  </div>
+
+  <dialog class="dat-modal" id="approval-history" aria-labelledby="approval-history-title">
+    <div class="dat-modal-card">
+      <div class="dat-modal-content">
+        <span id="approval-history-title" class="card-title dat-modal-title">
+          <i class="material-icons" aria-hidden="true">history</i>
+          Historique des approbations
+        </span>
+        <div class="responsive-table dat-history-table my-approvals__history-table">
+          <table class="highlight" aria-labelledby="approval-history-title">
+            <thead>
+              <tr>
+                <th scope="col">DAT</th>
+                <th scope="col">Étape</th>
+                <th scope="col">Date</th>
+                <th scope="col">Décision</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in approval_history %}
+                <tr>
+                  <td><a href="{% url 'workflows:graph_detail' item.dat.pk %}#review-{{ item.decision.attempt.node_id }}">{{ item.dat.display_reference }}</a></td>
+                  <td>{{ item.node_name }}</td>
+                  <td><time datetime="{{ item.decision.created_at|date:'c' }}">{{ item.decision.created_at|date:'d/m/Y H:i' }}</time></td>
+                  <td>{{ item.outcome_label }}</td>
+                </tr>
+              {% empty %}
+                <tr><td colspan="4">Aucune approbation effectuée.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if history_page.has_other_pages %}
+          <nav class="my-approvals__pagination" aria-label="Pagination de l’historique des approbations" data-turbolinks="false">
+            {% if history_page.has_previous %}<a href="{% querystring history_page=history_page.previous_page_number %}#approval-history">Précédent</a>{% endif %}
+            {% if history_page.has_next %}<a href="{% querystring history_page=history_page.next_page_number %}#approval-history">Suivant</a>{% endif %}
+          </nav>
+        {% endif %}
+      </div>
+      <form method="dialog" class="dat-modal-footer">
+        <button type="submit" class="btn-flat waves-effect" autofocus>Fermer</button>
+      </form>
+    </div>
+  </dialog>
 {% endblock %}
