@@ -7,10 +7,17 @@
     <div class="card-content">
       <div class="page-header">
         <div>
-          <h5 class="page-header__title">Mes Applications</h5>
           <p class="page-header__subtitle">{{ total_applications }} élément{{ total_applications|pluralize:"s" }}</p>
         </div>
       </div>
+
+      <form method="get" action="{% url 'dat:my_applications' %}" class="dat-list__filters dat-list__filters--single u-mt-1 u-gap-0-5">
+        {% include "dat/partials/list_search_field.html" with input_id="my-application-search" label="Application" placeholder="Code ou nom" search_query=search_query only %}
+        <button type="submit" class="btn waves-effect waves-light cinta-btn-primary">Rechercher</button>
+      </form>
+      {% if search_too_short %}
+        <p class="dat-list__error">La recherche nécessite au moins 3 caractères.</p>
+      {% endif %}
 
       <div class="u-mt-1-5 u-overflow-x-auto">
         <table class="highlight responsive-table">
@@ -43,7 +50,7 @@
               </tr>
             {% empty %}
               <tr>
-                <td colspan="7">Aucune application associée.</td>
+                <td colspan="7">{% if has_search %}Aucune application trouvée.{% else %}Aucune application associée.{% endif %}</td>
               </tr>
             {% endfor %}
           </tbody>

@@ -372,6 +372,42 @@ class MyApplicationOptionsViewTest(TestCase):
         self.assertEqual(len(visible_response.json()["options"]), 1)
         self.assertEqual(hidden_response.json()["options"], [])
 
+    def test_my_applications_search_matches_partial_code_or_name(self):
+        self.client.force_login(self.owner)
+        url = reverse("dat:my_applications")
+
+        for query in ("  BLE-34  ", "cATion 34"):
+            with self.subTest(query=query):
+                response = self.client.get(url, {"q": query})
+
+                self.assertEqual(response.status_code, 200)
+                self.assertQuerySetEqual(response.context["object_list"], [self.applications[34]])
+                self.assertEqual(response.context["total_applications"], 1)
+                self.assertContains(response, f'value="{query}"')
+
+    def test_my_applications_search_excludes_hidden_matches(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(reverse("dat:my_applications"), {"q": self.hidden_application.code})
+
+        self.assertQuerySetEqual(response.context["object_list"], [])
+        self.assertEqual(response.context["total_applications"], 0)
+        self.assertContains(response, "Aucune application trouvée.")
+
+    def test_my_applications_search_leaves_list_unfiltered_for_empty_or_short_query(self):
+        self.client.force_login(self.owner)
+        url = reverse("dat:my_applications")
+
+        for query, too_short in [("", False), ("  ", False), ("  vI  ", True)]:
+            with self.subTest(query=query):
+                response = self.client.get(url, {"q": query})
+
+                self.assertQuerySetEqual(response.context["object_list"], self.applications)
+                self.assertEqual(response.context["total_applications"], len(self.applications))
+                if too_short:
+                    self.assertContains(response, "La recherche nécessite au moins 3 caractères.")
+                else:
+                    self.assertNotContains(response, "La recherche nécessite au moins 3 caractères.")
+
     def test_my_dat_application_filter_accepts_uuid(self):
         selected_application = self.applications[34]
         self.client.force_login(self.owner)
