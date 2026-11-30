@@ -1,0 +1,9 @@
+services:
+  web:
+    networks:
+      - archforge-connector
+
+networks:
+  archforge-connector:
+    external: true
+    name: ${ARCHFORGE_NETWORK_NAME:-dodat-archforge}

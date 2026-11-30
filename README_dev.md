@@ -28,6 +28,44 @@ Use these packs depending on what you need to work on.
 - Start `scaling` pack, then `observability` pack
 - Use for: end-to-end ops/reliability validation
 
+## ArchForge diagram editor (optional)
+
+DoDAT can load the private ArchForge workspace inside the diagram modal. DoDAT keeps
+the source XML and applies its normal diagram permissions on every connector API
+request. The connector serves the ArchForge UI at the DoDAT origin and forwards only
+signed, diagram-scoped API requests over a private Docker network. ArchForge remains
+a separate service and database; its connected chat history is isolated per DoDAT
+user and diagram. The modal opens ArchForge first and lets the user switch to Draw.io.
+Accepted ArchForge edits, manual saves, and restores are written through DoDAT's
+existing XML/export path. Concurrent edits use last-write-wins; reopening the modal
+refreshes that user's ArchForge workspace from the current DoDAT XML.
+
+For local Compose deployments, use the optional overlays in both projects and create
+the shared private network once:
+
+```sh
+docker network create dodat-archforge
+openssl rand -hex 32
+```
+
+Set the generated value as `ARCHFORGE_CONNECTOR_SECRET` in DoDAT and as
+`DODAT_CONNECTOR_SECRET` in ArchForge. Set DoDAT's `ARCHFORGE_INTERNAL_URL` to
+`http://frontend-dodat`, and keep the existing `DRAWIO_PUBLIC_URL` reachable from the
+browser. Start the services with:
+
+```sh
+# From ArchForge
+docker compose -f compose.yaml -f compose.dodat.yaml up --build -d
+
+# From DoDAT
+docker compose -f docker-compose.dev.yml -f docker-compose.archforge.yml up --build
+```
+
+For the production deployment pack, add `deploy/docker-compose.archforge.yml` to
+the existing deployment Compose file list. Leave the connector URL and secret blank
+to keep the ArchForge option disabled. Draw.io and both standalone applications
+continue to work without the overlays.
+
 ## Command Pack: core-dev
 Start:
 ```bash

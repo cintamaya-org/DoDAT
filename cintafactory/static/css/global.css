@@ -3622,8 +3622,8 @@ body.dat-modal-open {
 .dat-drawio-modal-content {
     padding: 0;
     height: 87vh;
-    width: 93vw;
-    max-width: 1700px;
+    width: 96vw;
+    max-width: 1900px;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -3645,6 +3645,41 @@ body.dat-modal-open {
 
 .dat-drawio-modal-title {
     margin: 0;
+}
+
+.dat-drawio-editor-switch {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 0.25rem;
+    padding: 0.2rem;
+    border: 1px solid var(--cinta-color-rgba-black-008);
+    border-radius: 999px;
+    background: #f6f8f6;
+}
+
+.dat-drawio-editor-switch[hidden] {
+    display: none;
+}
+
+.dat-drawio-editor-switch button {
+    padding: 0.45rem 0.9rem;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: #52645a;
+    cursor: pointer;
+    font: inherit;
+}
+
+.dat-drawio-editor-switch button.is-active {
+    background: #fff;
+    color: #244c37;
+    box-shadow: 0 1px 3px #162b1d24;
+}
+
+.dat-drawio-editor-switch button:disabled {
+    cursor: wait;
+    opacity: 0.6;
 }
 
 .dat-drawio-modal-body {
@@ -3691,9 +3726,9 @@ body.dat-modal-open {
     top: 1vh !important;
     transform: translate(0, 0) !important;
     max-height: 100vh !important;
-    width: 95vw;
-    max-width: 1800px;
-    min-height: 86vh;
+    width: 97vw;
+    max-width: 2000px;
+    min-height: 90vh;
 }
 
 .modal.dat-drawio-modal.open {

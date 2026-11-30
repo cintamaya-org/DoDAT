@@ -11,6 +11,7 @@ from typing import Dict, List, Optional, Set
 from django import forms
 from django.contrib.auth import get_user_model
 from django.core.validators import RegexValidator
+from django.conf import settings
 from django.db import transaction
 from django.urls import reverse, reverse_lazy
 from django.utils.safestring import mark_safe
@@ -108,6 +109,11 @@ def _attach_drawio_support(entry: DATPart, widget: RepeatableTableWidget) -> Non
     attrs["data_dat_id"] = str(dat.pk)
     attrs["data_diagram_section_id"] = str(section.pk)
     attrs["data_likec4_create_url"] = reverse("diagrams:likec4_create")
+    attrs["data_archforge_enabled"] = bool(
+        getattr(settings, "ARCHFORGE_INTERNAL_URL", "")
+        and getattr(settings, "ARCHFORGE_CONNECTOR_SECRET", "")
+    )
+    attrs["data_archforge_embed_url"] = reverse("archforge_proxy_root")
     attrs["data_drawio_section_slug"] = section.slug
     attrs["data_drawio_sub_section_slug"] = sub_section.slug
     placeholder_uuid = uuid.UUID(int=0)

@@ -2,6 +2,8 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
   const runtime = {
     drawioModal: null,
     drawioState: null,
+    editorContext: null,
+    archforgeFlushWaiter: null,
     drawioListenerAttached: false,
     likec4ListenerAttached: false,
     likec4Context: null,
@@ -819,6 +821,10 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
             <span class="grey-text">Schémas</span>
             <h5 class="dat-drawio-modal-title">Éditeur Draw.io</h5>
           </div>
+          <div class="dat-drawio-editor-switch" role="group" aria-label="Éditeur du diagramme" hidden>
+            <button type="button" data-editor="archforge" aria-pressed="false">ArchForge</button>
+            <button type="button" data-editor="drawio" aria-pressed="false">Draw.io</button>
+          </div>
         </div>
         <div class="dat-drawio-modal-body">
           <div class="dat-drawio-modal-loader">
@@ -844,6 +850,7 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     const iframe = modal.querySelector("iframe");
     const loader = modal.querySelector(".dat-drawio-modal-loader");
     const title = modal.querySelector(".dat-drawio-modal-title");
+    const editorSwitch = modal.querySelector(".dat-drawio-editor-switch");
     const initModal = () => {
       if (typeof M !== "undefined" && M.Modal) {
         instance = M.Modal.init(modal, {
@@ -851,6 +858,13 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
           onCloseEnd: () => {
             iframe.src = "about:blank";
             resetDrawioState();
+            if (runtime.archforgeFlushWaiter) {
+              clearTimeout(runtime.archforgeFlushWaiter.timeout);
+              runtime.archforgeFlushWaiter.reject(new Error("L’éditeur a été fermé."));
+              runtime.archforgeFlushWaiter = null;
+            }
+            runtime.editorContext = null;
+            editorSwitch.hidden = true;
             showDrawioLoader();
             setDrawioModalOpen(false);
             runtime.likec4Context = null;
@@ -865,6 +879,7 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
       iframe,
       loader,
       title,
+      editorSwitch,
       get instance() {
         if (!instance) {
           initModal();
@@ -872,7 +887,52 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
         return instance;
       },
     };
+    editorSwitch.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-editor]");
+      const context = runtime.editorContext;
+      if (!button || !context || context.editor === button.dataset.editor) return;
+      const nextEditor = button.dataset.editor;
+      const switchButtons = Array.from(editorSwitch.querySelectorAll("[data-editor]"));
+      switchButtons.forEach((item) => { item.disabled = true; });
+      const flush = context.editor === "archforge" && nextEditor === "drawio"
+        ? requestArchForgeFlush(iframe)
+        : Promise.resolve();
+      flush
+        .then(() => { openDiagramEditor(context.diagramId, nextEditor, context.archforgeEmbedUrl); })
+        .catch((error) => {
+          console.error("Impossible de synchroniser ArchForge avant le changement d’éditeur:", error);
+          alert("Les dernières modifications ArchForge n’ont pas pu être enregistrées. Réessayez avant de changer d’éditeur.");
+        })
+        .finally(() => switchButtons.forEach((item) => { item.disabled = false; }));
+    });
+    window.addEventListener("message", (event) => {
+      const waiter = runtime.archforgeFlushWaiter;
+      if (!waiter || event.origin !== window.location.origin || event.source !== iframe.contentWindow) return;
+      let payload = event.data;
+      if (typeof payload === "string") {
+        try { payload = JSON.parse(payload); } catch { return; }
+      }
+      if (!payload || payload.type !== "dodat:flush:complete" || payload.requestId !== waiter.requestId) return;
+      clearTimeout(waiter.timeout);
+      runtime.archforgeFlushWaiter = null;
+      if (payload.ok) waiter.resolve();
+      else waiter.reject(new Error(typeof payload.error === "string" ? payload.error : "ArchForge n’a pas pu enregistrer les modifications."));
+    });
     return runtime.drawioModal;
+  }
+
+  function requestArchForgeFlush(iframe) {
+    if (!iframe.contentWindow) return Promise.reject(new Error("L’éditeur ArchForge n’est plus disponible."));
+    if (runtime.archforgeFlushWaiter) return Promise.reject(new Error("Une sauvegarde ArchForge est déjà en cours."));
+    const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        runtime.archforgeFlushWaiter = null;
+        reject(new Error("ArchForge n’a pas répondu à la demande de sauvegarde."));
+      }, 15000);
+      runtime.archforgeFlushWaiter = { requestId, timeout, resolve, reject };
+      iframe.contentWindow.postMessage({ type: "dodat:flush", requestId }, window.location.origin);
+    });
   }
 
   function showDrawioLoader() {
@@ -1163,6 +1223,8 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     ensureLikeC4MessageHandler();
     runtime.likec4Context = context || null;
     const modal = ensureDrawioModal();
+    runtime.editorContext = null;
+    modal.editorSwitch.hidden = true;
     resetDrawioState();
     showDrawioLoader();
     setDrawioModalOpen(true);
@@ -1185,9 +1247,17 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
   }
 
 
-  function openDrawioEditor(diagramId) {
-    ensureDrawioMessageHandler();
+  function openDiagramEditor(diagramId, editor, archforgeEmbedUrl) {
     const modal = ensureDrawioModal();
+    const isArchForge = editor === "archforge";
+    if (!isArchForge) ensureDrawioMessageHandler();
+    runtime.editorContext = { diagramId, editor, archforgeEmbedUrl };
+    modal.editorSwitch.hidden = !archforgeEmbedUrl;
+    modal.editorSwitch.querySelectorAll("[data-editor]").forEach((button) => {
+      const selected = button.dataset.editor === editor;
+      button.classList.toggle("is-active", selected);
+      button.setAttribute("aria-pressed", selected ? "true" : "false");
+    });
     showDrawioLoader();
     setDrawioModalOpen(true);
     if (modal.instance && modal.instance.open) {
@@ -1201,29 +1271,39 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
       modal.title.textContent = "Chargement…";
     }
     modal.iframe.src = "about:blank";
-    const savePromise = new Promise((resolve, reject) => {
-      const state = getDrawioState() || {};
-      state.resolveSave = resolve;
-      state.rejectSave = reject;
-      setDrawioState(state);
-    });
+    resetDrawioState();
+    let savePromise = Promise.resolve();
+    if (!isArchForge) {
+      savePromise = new Promise((resolve, reject) => {
+        setDrawioState({ resolveSave: resolve, rejectSave: reject });
+      });
+    }
 
     return fetchDiagramEmbedContext(diagramId)
       .then((data) => {
         const drawio = data.drawio || {};
-        setDrawioState({
-          diagramId,
-          origin: drawio.origin,
-          xml: drawio.xml || "<mxGraphModel/>",
-          saveXmlUrl: drawio.save_xml_url,
-          saveThumbUrl: drawio.save_thumbnail_url,
-          resolveSave: getDrawioState()?.resolveSave,
-          rejectSave: getDrawioState()?.rejectSave,
-        });
+        if (!isArchForge) {
+          setDrawioState({
+            diagramId,
+            origin: drawio.origin,
+            xml: drawio.xml || "<mxGraphModel/>",
+            saveXmlUrl: drawio.save_xml_url,
+            saveThumbUrl: drawio.save_thumbnail_url,
+            resolveSave: getDrawioState()?.resolveSave,
+            rejectSave: getDrawioState()?.rejectSave,
+          });
+        }
         if (modal.title) {
           modal.title.textContent = data.diagram?.title || `Diagramme #${diagramId}`;
         }
-        if (drawio.embed_url) {
+        if (isArchForge && archforgeEmbedUrl) {
+          const url = new URL(archforgeEmbedUrl, window.location.origin);
+          url.searchParams.set("mode", "dodat");
+          url.searchParams.set("diagram_id", diagramId);
+          if (drawio.embed_url) url.searchParams.set("drawio_url", drawio.embed_url);
+          modal.iframe.addEventListener("load", hideDrawioLoader, { once: true });
+          modal.iframe.src = url.toString();
+        } else if (!isArchForge && drawio.embed_url) {
           modal.iframe.src = drawio.embed_url;
         } else {
           throw new Error("URL d'intégration manquante.");
@@ -1231,7 +1311,7 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
         return savePromise;
       })
       .catch((error) => {
-        console.error("Impossible d'ouvrir l'éditeur Draw.io:", error);
+        console.error("Impossible d'ouvrir l'éditeur de diagramme:", error);
         alert("Ouverture de l'éditeur impossible. Merci de réessayer.");
         if (modal.instance && modal.instance.close) {
           modal.instance.close();
@@ -1240,6 +1320,11 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
         }
         setDrawioModalOpen(false);
       });
+  }
+
+  function openDrawioEditor(diagramId, archforgeEmbedUrl) {
+    const editor = archforgeEmbedUrl ? "archforge" : "drawio";
+    return openDiagramEditor(diagramId, editor, archforgeEmbedUrl);
   }
 
   async function handleDrawioEdit({ container, wrapper, hiddenInput, column }) {
@@ -1265,10 +1350,11 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
       }
       return;
     }
-    ensureDrawioMessageHandler();
+    const archforgeEnabled = container.getAttribute("data-archforge-enabled") === "1";
+    const archforgeEmbedUrl = archforgeEnabled ? container.getAttribute("data-archforge-embed-url") : "";
     const existingId = hiddenInput.value ? hiddenInput.value.trim() : "";
     if (existingId) {
-      openDrawioEditor(existingId);
+      openDrawioEditor(existingId, archforgeEmbedUrl);
       return;
     }
     const createUrl = container.getAttribute("data-drawio-create-url");
@@ -1327,7 +1413,7 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
         hiddenInput.dispatchEvent(new Event("change", { bubbles: true }));
         updateDrawioChip(wrapper, diagram, { container });
         updateRowDrawioActions(wrapper.closest("tr"));
-        openDrawioEditor(diagram.id);
+        openDrawioEditor(diagram.id, archforgeEmbedUrl);
       })
       .catch((error) => {
         console.error("Impossible de créer le diagramme Draw.io:", error);

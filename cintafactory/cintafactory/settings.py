@@ -473,6 +473,12 @@ DRAWIO_CLIBS = tuple(
 DRAWIO_EXPORT_URL = f"{_internal_service_url('drawio-export', '8000')}/export"
 DRAWIO_EXPORT_DELETE_OLD = os.getenv("DRAWIO_EXPORT_DELETE_OLD", "1").lower() in {"1", "true", "yes", "on"}
 
+# ArchForge remains a separate private service. The connector proxies its UI and
+# scoped API through this DoDAT origin only when both settings are configured.
+ARCHFORGE_INTERNAL_URL = os.getenv("ARCHFORGE_INTERNAL_URL", "").strip().rstrip("/")
+ARCHFORGE_CONNECTOR_SECRET = os.getenv("ARCHFORGE_CONNECTOR_SECRET", "").strip()
+ARCHFORGE_CONNECTOR_TIMEOUT = max(1, int(os.getenv("ARCHFORGE_CONNECTOR_TIMEOUT", "30")))
+
 def _origin_from_url(url: str) -> str:
     parts = urlsplit(url)
     if parts.scheme and parts.netloc:
