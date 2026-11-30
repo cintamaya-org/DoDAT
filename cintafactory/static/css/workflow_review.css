@@ -28,6 +28,9 @@
   gap: 16px;
   align-items: start;
 }
+.dat-detail-shell .approval-workspace.review-enhanced .review-workbench {
+  grid-template-columns: minmax(0, 1fr);
+}
 .approval-workspace .review-diagram,
 .approval-workspace .review-step {
   min-width: 0;
@@ -218,14 +221,24 @@
   .global:has(.approval-workspace) > #app-sidebar:not([data-toggle-ready]) ~ .app-sidebar-backdrop { display: none; }
 }
 
-.my-approvals__sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
-.my-approvals__panel { min-width: 0; margin-top: 0; }
-.my-approvals__panel--pending { grid-column: 1 / -1; }
-.my-approvals__panel .card-title { margin-top: 0; }
-.my-approvals__entry { padding: 14px 0; border-top: 1px solid var(--cinta-color-border); overflow-wrap: anywhere; }
+.my-approvals__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.my-approvals__toolbar p { margin: 0; }
+.my-approvals-page .vf-dashboard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.my-approvals-page .column-title { margin: 0 0 12px; line-height: 1.4; }
+.my-approvals-page .column-content { gap: 0; }
+.my-approvals__entry { flex-shrink: 0; padding: 14px 0; border-top: 1px solid var(--cinta-color-border); overflow-wrap: anywhere; }
 .my-approvals__entry h3 { margin: 0; font-size: 1rem; line-height: 1.4; font-weight: 600; }
 .my-approvals__entry p { margin: 6px 0 0; color: var(--cinta-color-text-secondary); }
-.my-approvals__panel > .card-content > p:last-child { color: var(--cinta-color-text-secondary); }
-@media (max-width: 800px) {
-  .my-approvals__sections { grid-template-columns: minmax(0, 1fr); }
+.my-approvals__pagination { display: flex; flex-shrink: 0; gap: 16px; margin-top: 12px; }
+.my-approvals__history-table table { min-width: 460px; }
+@media (max-width: 850px) {
+  .module-container.my-approvals-page { height: auto; overflow: visible; }
+  .my-approvals-page .vf-dashboard { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; }
 }

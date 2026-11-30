@@ -6,6 +6,7 @@
   {% if approval_graph %}<div class="review-summary" hidden>
     <span>Étapes franchies <strong data-count="done"></strong></span>
     <span>Disponibles <strong data-count="ready"></strong></span>
+    <span>En attente <strong data-count="waiting"></strong></span>
     <span>Blocages <strong data-count="blocked"></strong></span>
     <progress aria-label="Étapes franchies"></progress>
   </div>
@@ -39,8 +40,7 @@
         {% if not approval_graph %}<span data-tone="unknown">État historique</span>{% endif %}
         <span data-tone="completed">Terminé</span><span data-tone="ready">Disponible</span>
         <span data-tone="waiting">En attente</span><span data-tone="blocked">Bloqué</span>
-        <span data-tone="skipped">Ignoré</span><span data-tone="rejected">Refusé</span>
-        <span class="review-connection-key-dotted"></span><span class="review-connection-key">Connexion directe</span>
+        <span data-tone="rejected">Refusé</span>
         {% if review_diagram.has_returns %}<span class="review-return-key">↶ Retour après refus</span>{% endif %}
       </div>
     </div>

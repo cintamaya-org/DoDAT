@@ -2831,9 +2831,30 @@ body.wf-board-page {
     z-index: 999;
 }
 
-.dat-modal.open {
+.dat-modal.open,
+.dat-modal[open] {
     visibility: visible;
     opacity: 1;
+}
+
+dialog.dat-modal {
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+}
+
+dialog.dat-modal:not([open]) {
+    display: none;
+}
+
+dialog.dat-modal::backdrop {
+    background: var(--cinta-color-rgba-black-050);
 }
 
 .dat-modal-card {
@@ -2864,7 +2885,8 @@ body.wf-board-page {
     flex-wrap: wrap;
 }
 
-body.dat-modal-open {
+body.dat-modal-open,
+body:has(dialog.dat-modal[open]) {
     overflow: hidden;
 }
 
@@ -2929,9 +2951,9 @@ body.dat-modal-open {
 }
 
 .dat-sub-section.dat-sub-section-editing {
-    border: 1px dashed #90caf9;
+    border: 0;
     border-radius: 12px;
-    padding: 1.25rem;
+    padding: 0;
     background: #f5faff;
 }
 
@@ -2954,7 +2976,6 @@ body.dat-modal-open {
 }
 
 .dat-sub-section-loading {
-    padding: 1.5rem;
     text-align: center;
 }
 
@@ -3082,9 +3103,17 @@ body.dat-modal-open {
     margin-top: 1.5rem;
 }
 
-.dat-sub-section--card {
+.card.dat-sub-section--card {
     margin: 1rem 0 0;
     padding: 0;
+}
+
+.card.dat-sub-section--card,
+#dat-details .card,
+.dat-validation-workspace .card,
+.dat-detail-shell .approval-workspace :is(.review-diagram, .review-step) {
+    border-width: 0;
+    box-shadow: none;
 }
 
 .dat-sub-section--tight {
@@ -4014,11 +4043,6 @@ body.dat-modal-open {
     color: #555;
 }
 
-.dat-list__search-field {
-    flex: 1 1 240px;
-    min-width: 200px;
-}
-
 .dat-list__architect-assignment {
     display: inline-flex;
     align-items: center;
@@ -4132,12 +4156,12 @@ body.dat-modal-open {
 }
 
 .dat-table__page-info [data-table-page-status] {
-    font-size: 1.1rem;
+    font-size: 0.875rem;
 }
 
 .dat-table__page-size {
     margin-top: 0.25rem;
-    font-size: 1rem;
+    font-size: 0.75rem;
 }
 
 .dat-table__page-step {
@@ -4188,11 +4212,6 @@ body.dat-modal-open {
     gap: 1.25rem;
 }
 
-.dat-search-page__content {
-    background-image: radial-gradient(circle, var(--cinta-color-rgba-accent-45-85-145-020) 1px, transparent 1px);
-    background-size: 16px 16px;
-}
-
 .dat-search-page__filters {
     margin: 0;
     border-radius: 12px;
@@ -4205,6 +4224,40 @@ body.dat-modal-open {
     margin: 0;
     padding: 0.8rem 1rem;
     background: var(--cinta-color-rgba-slate-003);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .dat-search-page__filters-summary .dat-attachments-toggle-label {
+        animation: dat-search-filter-label-in 160ms ease-out;
+    }
+
+    @keyframes dat-search-filter-label-in {
+        from { opacity: 0.4; }
+        to { opacity: 1; }
+    }
+
+    @supports selector(::details-content) and (transition-behavior: allow-discrete) {
+        .dat-search-page__filters::details-content {
+            display: grid;
+            grid-template-rows: 0fr;
+            overflow: clip;
+            transition: grid-template-rows 240ms ease-in-out, content-visibility 240ms allow-discrete;
+        }
+
+        .dat-search-page__filters[open]::details-content {
+            grid-template-rows: 1fr;
+        }
+
+        .dat-search-page__filters-panel {
+            min-height: 0;
+        }
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dat-search-page__filters-summary .dat-attachments-toggle-icon {
+        transition: none;
+    }
 }
 
 .dat-search-page__filters-body {
@@ -4289,22 +4342,6 @@ body.dat-modal-open {
     border: 1px solid var(--cinta-color-rgba-focus-018);
 }
 
-.dat-search-page__table-wrap {
-    margin-top: 1rem;
-}
-
-.dat-search-page__results-table {
-    border: 1px solid var(--cinta-color-rgba-slate-016);
-    border-radius: 18px;
-    overflow: hidden;
-    background: var(--cinta-color-rgba-white-085);
-}
-
-.dat-search-page__results-table thead th {
-    font-weight: 600;
-    color: #1f3b66;
-}
-
 .dat-search-page__type-chip {
     display: inline-flex;
     align-items: center;
@@ -4315,19 +4352,6 @@ body.dat-modal-open {
     font-size: 0.78rem;
     font-weight: 600;
     color: #1f3b66;
-}
-
-.dat-search-page__table-label {
-    font-weight: 600;
-    color: #111827;
-}
-
-.dat-search-page__table-subtitle {
-    color: #475569;
-}
-
-.dat-search-page__table-actions {
-    text-align: right;
 }
 
 .dat-search-page__empty {

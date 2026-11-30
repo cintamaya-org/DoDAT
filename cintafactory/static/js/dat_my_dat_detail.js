@@ -943,7 +943,7 @@
     container.classList.add("dat-sub-section-editing");
     emitSectionEditEvent("dat:section-edit-start", slug);
     container.innerHTML = `
-      <div class="dat-sub-section-loading">
+      <div class="dat-sub-section-loading card-content">
         <div class="preloader-wrapper small active">
           <div class="spinner-layer spinner-blue-only">
             <div class="circle-clipper left"><div class="circle"></div></div>

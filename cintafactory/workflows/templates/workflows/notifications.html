@@ -104,6 +104,9 @@
                   {% endif %}
                 </div>
                 <div class="wf-notification__details">
+                  <button type="button" class="wf-notification__details-toggle" data-notification-collapse-top aria-expanded="false" aria-controls="wf-notification-details-{{ forloop.counter }}" hidden>
+                    Afficher moins
+                  </button>
                   <div id="wf-notification-details-{{ forloop.counter }}" class="wf-notification__details-content" data-notification-details>
                     {% if notification.source == "history" %}
                       {% with entry=notification.history %}
@@ -159,7 +162,7 @@
                     {% endif %}
                   </div>
                   <button type="button" class="wf-notification__details-toggle" data-notification-expand aria-expanded="false" aria-controls="wf-notification-details-{{ forloop.counter }}" hidden>
-                    Afficher plus
+                    Afficher tout
                   </button>
                 </div>
                 <div class="wf-notification__actions">

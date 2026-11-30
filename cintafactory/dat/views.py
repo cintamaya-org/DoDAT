@@ -272,15 +272,23 @@ class ApplicationListView(ModuleAwareListView):
         return context
 
 
+def get_list_search_query(request):
+    raw_query = request.GET.get("q", "")
+    query = raw_query.strip()
+    if 0 < len(query) < 3:
+        return raw_query, "", True
+    return raw_query, query, False
+
+
 class MyApplicationListView(ModuleContextMixin, LoginRequiredMixin, ListView):
     model = Application
     template_name = "dat/my_application_list.html"
     context_object_name = "object_list"
 
     def get_queryset(self):
-        user = self.request.user
+        self.raw_search_query, self.search_query, self.search_too_short = get_list_search_query(self.request)
         return (
-            visible_application_queryset(user)
+            visible_application_queryset(self.request.user, query=self.search_query)
             .select_related("business_direction")
             .order_by("name")
         )
@@ -294,6 +302,9 @@ class MyApplicationListView(ModuleContextMixin, LoginRequiredMixin, ListView):
         total_applications = len(object_list) if isinstance(object_list, list) else object_list.count()
         context["total_applications"] = total_applications
         context["can_manage_applications"] = user_can_manage_dat(self.request.user)
+        context["search_query"] = self.raw_search_query
+        context["search_too_short"] = self.search_too_short
+        context["has_search"] = bool(self.search_query)
         return context
 
 
@@ -1780,6 +1791,7 @@ def render_sub_section_snippet(dat: DAT, user, section_slug: str, sub_section_sl
             "part": part_context,
             "container_section": section_context["section"],
             "dat": dat,
+            "subsection_card": True,
         },
     )
 
@@ -3071,13 +3083,16 @@ class ApplicationViewSet(PaginatedModelViewSetMixin, BaseSecuredViewSet):
     )
 
 
-def visible_application_queryset(user):
+def visible_application_queryset(user, *, query=""):
     visible_application_ids = (
         filter_dat_queryset_for_user(DAT.objects.all(), user)
         .order_by()
         .values("application_id")
     )
-    return Application.objects.filter(pk__in=visible_application_ids)
+    applications = Application.objects.filter(pk__in=visible_application_ids)
+    if query:
+        applications = applications.filter(Q(code__icontains=query) | Q(name__icontains=query))
+    return applications
 
 
 class DatList(ModuleContextMixin, LoginRequiredMixin, ListView):
@@ -3087,10 +3102,7 @@ class DatList(ModuleContextMixin, LoginRequiredMixin, ListView):
     paginate_by = 10
 
     def get_queryset(self):
-        self.raw_search_query = self.request.GET.get("q", "")
-        cleaned_query = self.raw_search_query.strip()
-        self.search_query = cleaned_query if len(cleaned_query) >= 3 else ""
-        self.search_too_short = bool(cleaned_query and not self.search_query)
+        self.raw_search_query, self.search_query, self.search_too_short = get_list_search_query(self.request)
         self.application_filter = self.request.GET.get("application", "").strip()
         try:
             self.application_filter_id = uuid.UUID(self.application_filter) if self.application_filter else None
@@ -3147,8 +3159,7 @@ class DatList(ModuleContextMixin, LoginRequiredMixin, ListView):
                 .only("pk", "code", "name")
                 .first()
             )
-        context["application_choices"] = [selected_application] if selected_application else []
-        context["application_options_limit"] = MY_APPLICATION_OPTIONS_LIMIT
+        context["selected_application"] = selected_application
         base_params = {}
         if search_query:
             base_params["q"] = search_query
@@ -3998,13 +4009,9 @@ class DatDashboardView(ModuleContextMixin, DatManagerAccessMixin, TemplateView):
 @require_safe
 def my_application_options(request):
     query = normalize_remote_select_query(request.GET.get("q"))
-    applications = visible_application_queryset(request.user)
-    if query:
-        applications = applications.filter(
-            Q(code__icontains=query) | Q(name__icontains=query)
-        )
     applications = list(
-        applications.order_by("name", "pk")
+        visible_application_queryset(request.user, query=query)
+        .order_by("name", "pk")
         .values("id", "code", "name")[: MY_APPLICATION_OPTIONS_LIMIT + 1]
     )
     has_more = len(applications) > MY_APPLICATION_OPTIONS_LIMIT

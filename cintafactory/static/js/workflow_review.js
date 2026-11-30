@@ -42,7 +42,7 @@ function initializeWorkflowReview() {
   if (summary) {
     const completed = steps.filter(node => ['completed', 'skipped'].includes(node.tone)).length;
     find('[data-count="done"]').textContent = completed + '/' + steps.length;
-    for (const tone of ['ready', 'blocked']) {
+    for (const tone of ['ready', 'waiting', 'blocked']) {
       find('[data-count="' + tone + '"]').textContent = steps.filter(node => node.tone === tone).length;
     }
     const progress = find('progress');

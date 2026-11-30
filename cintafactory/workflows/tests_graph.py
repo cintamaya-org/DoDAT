@@ -176,11 +176,18 @@ class ApprovalGraphTests(GraphFixture, TestCase):
             self.act("ssi", "rssi")
 
     def test_missing_assignee_blocks_required_approval(self):
-        self.prepare()
         self.dat.participants.get(role=self.roles["urbaniste"]).delete()
+        self.client.force_login(self.actors["porteur-demande"])
+        url = reverse("workflows:graph_detail", args=[self.dat.pk])
+        page = self.client.get(url)
+        self.assertContains(page, 'En attente <strong data-count="waiting">')
+        self.assertContains(page, 'data-node="urbanisation" data-tone="waiting"', count=2)
+
+        self.prepare()
         attempt = reconcile_graph(self.dat)["urbanisation"]
         self.assertEqual(attempt.status, "waiting")
         self.assertIn({"code": "missing_assignee", "role": "urbaniste"}, attempt.blockers)
+        self.assertContains(self.client.get(url), 'data-node="urbanisation" data-tone="blocked"', count=2)
 
     def test_retry_is_idempotent_and_stale_attempt_cannot_approve(self):
         self.prepare()
@@ -309,8 +316,12 @@ class ApprovalGraphTests(GraphFixture, TestCase):
         nodes[0]["ready_when"] = {"all": [{"required_content_complete": True}, {"not": {"not": {"required_content_complete": True}}}]}
         self.configure(nodes)
         self.assertEqual(reconcile_graph(self.dat)["review"].status, "waiting")
+        self.client.force_login(self.actors["porteur-demande"])
+        url = reverse("workflows:graph_detail", args=[self.dat.pk])
+        self.assertContains(self.client.get(url), 'data-node="review" data-tone="waiting"', count=2)
         part.update_value("Complete")
         self.assertEqual(reconcile_graph(self.dat)["review"].status, "ready")
+        self.assertContains(self.client.get(url), 'data-node="review" data-tone="ready"', count=2)
 
     def test_restart_dry_run_then_apply_preserves_decisions_and_edit_assignments(self):
         self.prepare()
