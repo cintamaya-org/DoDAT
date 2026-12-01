@@ -1245,6 +1245,9 @@ def _likec4_proxy(request, path: str = "", *, workflow_locked=False):
 @login_required
 @require_safe
 def diagram_embed_context(request, pk: int):
+    request_id = request.headers.get("X-Request-ID", "")
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", request_id):
+        request_id = str(uuid4())
     diagram = get_diagram_for_user(DrawIODiagram, request.user, pk=pk)
     library_urls = _collect_library_urls(request)
     public_url = _resolve_public_drawio_url(request)
@@ -1261,7 +1264,26 @@ def diagram_embed_context(request, pk: int):
             "save_thumbnail_url": reverse("diagrams:save_thumbnail", args=[diagram.pk]),
         },
     }
-    return JsonResponse(payload)
+    logger.info(
+        "ArchForge draw.io embed context prepared",
+        extra={
+            "request_id": request_id,
+            "path": f"/diagrams/{diagram.pk}/embed-context/",
+            "method": request.method,
+            "extra_data": {
+                "diagram_id": str(diagram.pk),
+                "user_id": str(request.user.pk),
+                "xml_bytes": len(diagram_xml.encode("utf-8")),
+                "archforge_configured": bool(
+                    getattr(settings, "ARCHFORGE_INTERNAL_URL", "")
+                    and getattr(settings, "ARCHFORGE_CONNECTOR_SECRET", "")
+                ),
+            },
+        },
+    )
+    response = JsonResponse(payload)
+    response["X-Request-ID"] = request_id
+    return response
 
 
 @login_required

@@ -1,9 +1,28 @@
+(function () {
+  const version = "archforge-diag-2026-12-01.1";
+  window.CintaDatRepeaterDiagnostics = {
+    ...(window.CintaDatRepeaterDiagnostics || {}),
+    archforge: { version, loadedAt: new Date().toISOString() },
+  };
+  console.info("[DoDAT ArchForge]", { timestamp: new Date().toISOString(), event: "frontend.script.loaded", version });
+})();
+
 window.CintaDatRepeater = window.CintaDatRepeater || (function () {
+  const ARCHFORGE_DIAGNOSTICS_VERSION = window.CintaDatRepeaterDiagnostics.archforge.version;
+  const createRequestId = () => {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+    return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  };
+  const archforgeLog = (level, event, fields = {}) => {
+    const log = console[level] || console.info;
+    log.call(console, "[DoDAT ArchForge]", { timestamp: new Date().toISOString(), event, ...fields });
+  };
   const runtime = {
     drawioModal: null,
     drawioState: null,
     editorContext: null,
     archforgeFlushWaiter: null,
+    archforgeSessionId: null,
     drawioListenerAttached: false,
     likec4ListenerAttached: false,
     likec4Context: null,
@@ -740,6 +759,13 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
       addRow(container, columns);
     }
     tbody.querySelectorAll("tr").forEach(updateRowDrawioActions);
+    if (container.getAttribute("data-archforge-enabled") === "1") {
+      archforgeLog("info", "feature.configured", {
+        enabled: true,
+        embedUrlPresent: Boolean(container.getAttribute("data-archforge-embed-url")),
+        repeaterId: container.id || null,
+      });
+    }
     const addBtn = container.querySelector(".dat-repeater-add-row");
     if (addBtn) {
       addBtn.addEventListener("click", () => {
@@ -840,39 +866,73 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
         </div>
       </div>
       <div class="modal-footer dat-drawio-modal-footer">
+        <span class="dat-drawio-save-error red-text text-darken-2" role="alert"></span>
         <button type="button" class="modal-close btn waves-effect waves-light cinta-btn-secondary">
           Fermer
         </button>
       </div>
     `;
     document.body.appendChild(modal);
+    archforgeLog("info", "modal.created", {
+      modalId: modal.id,
+      switchExists: Boolean(modal.querySelector(".dat-drawio-editor-switch")),
+      buttons: Array.from(modal.querySelectorAll(".dat-drawio-editor-switch [data-editor]"), (button) => button.dataset.editor),
+    });
     let instance = null;
     const iframe = modal.querySelector("iframe");
     const loader = modal.querySelector(".dat-drawio-modal-loader");
     const title = modal.querySelector(".dat-drawio-modal-title");
     const editorSwitch = modal.querySelector(".dat-drawio-editor-switch");
+    const closeButton = modal.querySelector(".modal-close");
+    const saveError = modal.querySelector(".dat-drawio-save-error");
+    const finishClose = () => {
+      iframe.src = "about:blank";
+      resetDrawioState();
+      editorSwitch.hidden = true;
+      showDrawioLoader();
+      setDrawioModalOpen(false);
+      runtime.likec4Context = null;
+    };
+    const closeEditor = async (close) => {
+      if (runtime.archforgeFlushWaiter) return;
+      const context = runtime.editorContext;
+      saveError.textContent = "";
+      if (context?.editor === "archforge" && context.flushReady) {
+        closeButton.disabled = true;
+        try {
+          await requestArchForgeFlush(iframe);
+        } catch (error) {
+          console.error("Impossible d’enregistrer ArchForge avant la fermeture:", error);
+          saveError.textContent = "Les modifications ArchForge n’ont pas pu être enregistrées. Vérifiez l’éditeur avant de fermer.";
+          return;
+        } finally {
+          closeButton.disabled = false;
+        }
+        if (runtime.editorContext !== context) return;
+      }
+      runtime.editorContext = null;
+      close();
+    };
     const initModal = () => {
       if (typeof M !== "undefined" && M.Modal) {
         instance = M.Modal.init(modal, {
           onOpenStart: () => setDrawioModalOpen(true),
-          onCloseEnd: () => {
-            iframe.src = "about:blank";
-            resetDrawioState();
-            if (runtime.archforgeFlushWaiter) {
-              clearTimeout(runtime.archforgeFlushWaiter.timeout);
-              runtime.archforgeFlushWaiter.reject(new Error("L’éditeur a été fermé."));
-              runtime.archforgeFlushWaiter = null;
-            }
-            runtime.editorContext = null;
-            editorSwitch.hidden = true;
-            showDrawioLoader();
-            setDrawioModalOpen(false);
-            runtime.likec4Context = null;
-          },
+          onCloseEnd: finishClose,
         });
+        const close = instance.close.bind(instance);
+        instance.close = () => {
+          if (instance.isOpen) void closeEditor(close);
+          return instance;
+        };
       }
     };
     initModal();
+    closeButton.addEventListener("click", () => {
+      if (!instance) void closeEditor(() => {
+        modal.style.display = "none";
+        finishClose();
+      });
+    });
 
     runtime.drawioModal = {
       modal,
@@ -880,6 +940,7 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
       loader,
       title,
       editorSwitch,
+      saveError,
       get instance() {
         if (!instance) {
           initModal();
@@ -890,33 +951,62 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     editorSwitch.addEventListener("click", (event) => {
       const button = event.target.closest("[data-editor]");
       const context = runtime.editorContext;
-      if (!button || !context || context.editor === button.dataset.editor) return;
+      if (!button || !context || context.editor === button.dataset.editor || runtime.archforgeFlushWaiter) return;
       const nextEditor = button.dataset.editor;
+      saveError.textContent = "";
+      archforgeLog("info", "editor.switch.requested", {
+        requestId: context.requestId,
+        diagramId: context.diagramId,
+        from: context.editor,
+        to: nextEditor,
+      });
       const switchButtons = Array.from(editorSwitch.querySelectorAll("[data-editor]"));
       switchButtons.forEach((item) => { item.disabled = true; });
-      const flush = context.editor === "archforge" && nextEditor === "drawio"
+      const flush = context.editor === "archforge" && context.flushReady && nextEditor === "drawio"
         ? requestArchForgeFlush(iframe)
         : Promise.resolve();
       flush
-        .then(() => { openDiagramEditor(context.diagramId, nextEditor, context.archforgeEmbedUrl); })
+        .then(() => {
+          if (runtime.editorContext === context) openDiagramEditor(context.diagramId, nextEditor, context.archforgeEmbedUrl);
+        })
         .catch((error) => {
+          archforgeLog("error", "editor.switch.failed", {
+            requestId: context.requestId,
+            diagramId: context.diagramId,
+            from: context.editor,
+            to: nextEditor,
+            error: error && error.message ? error.message : String(error),
+          });
           console.error("Impossible de synchroniser ArchForge avant le changement d’éditeur:", error);
-          alert("Les dernières modifications ArchForge n’ont pas pu être enregistrées. Réessayez avant de changer d’éditeur.");
+          saveError.textContent = "Les modifications ArchForge n’ont pas pu être enregistrées. Vérifiez l’éditeur avant de changer.";
         })
         .finally(() => switchButtons.forEach((item) => { item.disabled = false; }));
     });
     window.addEventListener("message", (event) => {
-      const waiter = runtime.archforgeFlushWaiter;
-      if (!waiter || event.origin !== window.location.origin || event.source !== iframe.contentWindow) return;
+      if (event.origin !== window.location.origin || event.source !== iframe.contentWindow) return;
       let payload = event.data;
       if (typeof payload === "string") {
         try { payload = JSON.parse(payload); } catch { return; }
       }
-      if (!payload || payload.type !== "dodat:flush:complete" || payload.requestId !== waiter.requestId) return;
+      if (payload?.type === "dodat:flush:ready") {
+        const context = runtime.editorContext;
+        if (context?.editor === "archforge" && payload.sessionId === context.requestId) {
+          context.flushReady = true;
+        }
+        return;
+      }
+      const waiter = runtime.archforgeFlushWaiter;
+      if (!waiter || payload?.type !== "dodat:flush:complete" || payload.requestId !== waiter.requestId) return;
       clearTimeout(waiter.timeout);
       runtime.archforgeFlushWaiter = null;
-      if (payload.ok) waiter.resolve();
-      else waiter.reject(new Error(typeof payload.error === "string" ? payload.error : "ArchForge n’a pas pu enregistrer les modifications."));
+      if (payload.ok) {
+        archforgeLog("info", "archforge.flush.completed", { requestId: waiter.requestId, sessionId: runtime.archforgeSessionId });
+        waiter.resolve();
+      } else {
+        const message = typeof payload.error === "string" ? payload.error : "ArchForge n’a pas pu enregistrer les modifications.";
+        archforgeLog("error", "archforge.flush.rejected", { requestId: waiter.requestId, sessionId: runtime.archforgeSessionId, error: message });
+        waiter.reject(new Error(message));
+      }
     });
     return runtime.drawioModal;
   }
@@ -925,9 +1015,11 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     if (!iframe.contentWindow) return Promise.reject(new Error("L’éditeur ArchForge n’est plus disponible."));
     if (runtime.archforgeFlushWaiter) return Promise.reject(new Error("Une sauvegarde ArchForge est déjà en cours."));
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    archforgeLog("info", "archforge.flush.requested", { requestId, sessionId: runtime.archforgeSessionId });
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         runtime.archforgeFlushWaiter = null;
+        archforgeLog("error", "archforge.flush.timeout", { requestId, sessionId: runtime.archforgeSessionId, timeoutMs: 15000 });
         reject(new Error("ArchForge n’a pas répondu à la demande de sauvegarde."));
       }, 15000);
       runtime.archforgeFlushWaiter = { requestId, timeout, resolve, reject };
@@ -982,16 +1074,42 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     }
   }
 
-  function fetchDiagramEmbedContext(diagramId) {
+  function fetchDiagramEmbedContext(diagramId, requestId) {
+    const started = performance.now();
+    archforgeLog("info", "diagram.context.requested", { requestId, diagramId });
     return fetch(`/diagrams/${diagramId}/embed-context/`, {
       method: "GET",
       credentials: "same-origin",
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", "X-Request-ID": requestId },
     }).then((response) => {
       if (!response.ok) {
+        archforgeLog("error", "diagram.context.failed", {
+          requestId,
+          diagramId,
+          status: response.status,
+          responseRequestId: response.headers.get("X-Request-ID"),
+          elapsedMs: Math.round(performance.now() - started),
+        });
         throw new Error(`HTTP ${response.status}`);
       }
+      archforgeLog("info", "diagram.context.loaded", {
+        requestId,
+        diagramId,
+        status: response.status,
+        responseRequestId: response.headers.get("X-Request-ID"),
+        elapsedMs: Math.round(performance.now() - started),
+      });
       return response.json();
+    }).catch((error) => {
+      if (!(error && error.message && error.message.startsWith("HTTP "))) {
+        archforgeLog("error", "diagram.context.network_error", {
+          requestId,
+          diagramId,
+          error: error && error.message ? error.message : String(error),
+          elapsedMs: Math.round(performance.now() - started),
+        });
+      }
+      throw error;
     });
   }
 
@@ -1224,6 +1342,7 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     runtime.likec4Context = context || null;
     const modal = ensureDrawioModal();
     runtime.editorContext = null;
+    modal.saveError.textContent = "";
     modal.editorSwitch.hidden = true;
     resetDrawioState();
     showDrawioLoader();
@@ -1250,9 +1369,24 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
   function openDiagramEditor(diagramId, editor, archforgeEmbedUrl) {
     const modal = ensureDrawioModal();
     const isArchForge = editor === "archforge";
+    const requestId = createRequestId();
+    runtime.archforgeSessionId = requestId;
     if (!isArchForge) ensureDrawioMessageHandler();
-    runtime.editorContext = { diagramId, editor, archforgeEmbedUrl };
+    const context = { diagramId, editor, archforgeEmbedUrl, requestId, flushReady: false };
+    runtime.editorContext = context;
+    modal.saveError.textContent = "";
     modal.editorSwitch.hidden = !archforgeEmbedUrl;
+    archforgeLog("info", "editor.open.requested", {
+      requestId,
+      diagramId,
+      editor,
+      embedUrlPresent: Boolean(archforgeEmbedUrl),
+      switchExists: Boolean(modal.editorSwitch),
+      switchHidden: modal.editorSwitch.hidden,
+    });
+    if (isArchForge && !archforgeEmbedUrl) {
+      archforgeLog("warn", "editor.open.archforge_unavailable", { requestId, diagramId, reason: "embed_url_missing" });
+    }
     modal.editorSwitch.querySelectorAll("[data-editor]").forEach((button) => {
       const selected = button.dataset.editor === editor;
       button.classList.toggle("is-active", selected);
@@ -1279,8 +1413,9 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
       });
     }
 
-    return fetchDiagramEmbedContext(diagramId)
+    return fetchDiagramEmbedContext(diagramId, requestId)
       .then((data) => {
+        if (runtime.editorContext !== context) return;
         const drawio = data.drawio || {};
         if (!isArchForge) {
           setDrawioState({
@@ -1300,9 +1435,31 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
           const url = new URL(archforgeEmbedUrl, window.location.origin);
           url.searchParams.set("mode", "dodat");
           url.searchParams.set("diagram_id", diagramId);
-          if (drawio.embed_url) url.searchParams.set("drawio_url", drawio.embed_url);
-          modal.iframe.addEventListener("load", hideDrawioLoader, { once: true });
+          url.searchParams.set("dodat_request_id", requestId);
+          modal.iframe.addEventListener("load", () => {
+            hideDrawioLoader();
+            archforgeLog("info", "archforge.iframe.loaded", {
+              requestId,
+              diagramId,
+              iframeOrigin: url.origin,
+              iframePath: url.pathname,
+            });
+          }, { once: true });
+          modal.iframe.addEventListener("error", () => {
+            archforgeLog("error", "archforge.iframe.failed", {
+              requestId,
+              diagramId,
+              iframeOrigin: url.origin,
+              iframePath: url.pathname,
+            });
+          }, { once: true });
           modal.iframe.src = url.toString();
+          archforgeLog("info", "archforge.iframe.navigation_started", {
+            requestId,
+            diagramId,
+            iframeOrigin: url.origin,
+            iframePath: url.pathname,
+          });
         } else if (!isArchForge && drawio.embed_url) {
           modal.iframe.src = drawio.embed_url;
         } else {
@@ -1311,6 +1468,13 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
         return savePromise;
       })
       .catch((error) => {
+        if (runtime.editorContext !== context) return;
+        archforgeLog("error", "editor.open.failed", {
+          requestId,
+          diagramId,
+          editor,
+          error: error && error.message ? error.message : String(error),
+        });
         console.error("Impossible d'ouvrir l'éditeur de diagramme:", error);
         alert("Ouverture de l'éditeur impossible. Merci de réessayer.");
         if (modal.instance && modal.instance.close) {
@@ -1353,6 +1517,12 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     const archforgeEnabled = container.getAttribute("data-archforge-enabled") === "1";
     const archforgeEmbedUrl = archforgeEnabled ? container.getAttribute("data-archforge-embed-url") : "";
     const existingId = hiddenInput.value ? hiddenInput.value.trim() : "";
+    archforgeLog("info", "editor.open.clicked", {
+      archforgeEnabled,
+      embedUrlPresent: Boolean(archforgeEmbedUrl),
+      diagramId: existingId || null,
+      repeaterId: container.id || null,
+    });
     if (existingId) {
       openDrawioEditor(existingId, archforgeEmbedUrl);
       return;
@@ -1444,7 +1614,27 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     return row;
   }
 
-  return { init: initialise, scan: scanAndInit, appendRow: appendRowWithValues, updateDrawioChip };
+  return {
+    init: initialise,
+    scan: scanAndInit,
+    appendRow: appendRowWithValues,
+    updateDrawioChip,
+    diagnosticsVersion: ARCHFORGE_DIAGNOSTICS_VERSION,
+  };
+})();
+
+(function () {
+  const diagnostics = window.CintaDatRepeaterDiagnostics?.archforge;
+  if (!diagnostics) return;
+  diagnostics.runtimeVersion = window.CintaDatRepeater?.diagnosticsVersion || "unknown-preexisting-runtime";
+  if (diagnostics.runtimeVersion !== diagnostics.version) {
+    console.warn("[DoDAT ArchForge]", {
+      timestamp: new Date().toISOString(),
+      event: "frontend.runtime_version_mismatch",
+      loadedVersion: diagnostics.version,
+      runtimeVersion: diagnostics.runtimeVersion,
+    });
+  }
 })();
 
 (function () {

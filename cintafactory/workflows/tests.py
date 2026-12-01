@@ -629,7 +629,7 @@ class WorkflowNotificationsViewTests(TestCase):
             target_url="/dat/1/",
         )
 
-    def test_notifications_view_combines_sources_without_marking_as_viewed(self):
+    def test_notifications_view_marks_displayed_notifications_as_viewed(self):
         response = self.client.get(reverse("workflows:notifications"))
         self.assertEqual(response.status_code, 200)
         notifications = response.context["notifications"]
@@ -637,13 +637,21 @@ class WorkflowNotificationsViewTests(TestCase):
         self.assertEqual(len(notifications), expected_history_count + 1)
         self.assertContains(response, "Export PDF lancé")
         self.assertContains(response, "En Attente de revue")
+        self.assertNotContains(response, "Nouveau")
+        self.assertNotContains(response, "Marqué comme vue")
+        self.assertEqual(response.context["notifications_unread_count"], 0)
+        self.assertFalse(any(item["is_unread"] for item in notifications))
 
-        self.assertFalse(
+        self.assertTrue(
             HistoryNotificationSeen.objects.filter(user=self.user, history=self.history).exists()
         )
 
         self.user_notification.refresh_from_db()
-        self.assertIsNone(self.user_notification.viewed_at)
+        self.assertIsNotNone(self.user_notification.viewed_at)
+
+        next_response = self.client.get(reverse("workflows:notifications"))
+        self.assertEqual(next_response.status_code, 200)
+        self.assertNotContains(next_response, "Nouveau")
 
     def test_section_updates_render_structured_values_differences_and_escaped_raw_json(self):
         unsafe_value = "<script>alert(1)</script>"
@@ -684,7 +692,7 @@ class WorkflowNotificationsViewTests(TestCase):
         self.assertContains(response, "&lt;script&gt;alert(1)&lt;/script&gt;")
         self.assertNotContains(response, unsafe_value)
         self.assertContains(response, "aria-label=\"Afficher le JSON brut\"")
-        self.assertContains(response, "class=\"wf-notification__raw-code\" hidden")
+        self.assertContains(response, 'class="raw-json-code" tabindex="0" hidden')
         self.assertIn("data-notification-raw-toggle", response.content.decode())
 
     def test_user_notification_extra_data_is_humanized_and_empty_data_has_no_raw_json(self):
@@ -801,11 +809,7 @@ class WorkflowNotificationsViewTests(TestCase):
         self.user_notification.refresh_from_db()
         self.assertIsNone(self.user_notification.viewed_at)
 
-    def test_notifications_do_not_reappear_as_unread_once_viewed(self):
-        first_response = self.client.get(reverse("workflows:notifications"))
-        self.assertEqual(first_response.status_code, 200)
-        self.assertTrue(any(item["is_unread"] for item in first_response.context["notifications"]))
-
+    def test_marked_notification_does_not_reappear_as_unread(self):
         mark_response = self.client.post(
             reverse("workflows:notifications"),
             data={

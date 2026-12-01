@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+import json
 import uuid
 from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import Http404
-from django.test import TestCase
+from django.test import Client, TestCase, override_settings
 
 from dat.models import (
     Application,
@@ -113,6 +114,99 @@ class DiagramAuthorizationSecurityTests(TestCase):
         DATSectionResponsible.objects.filter(section=self.source_section).delete()
         with self.assertRaises(PermissionDenied):
             require_diagram_write(self.linked, self.assignee)
+
+    @override_settings(ARCHFORGE_INTERNAL_URL="http://frontend-dodat", ARCHFORGE_CONNECTOR_SECRET="test-secret")
+    @mock.patch("diagrams.archforge_connector._upstream.open")
+    def test_archforge_checks_current_edit_access_for_embed_chat_and_history(self, upstream):
+        diagram = DrawIODiagram.objects.create(title="Draw.io", owner=self.owner, dat=self.source_dat)
+        diagram.sections.add(self.source_section)
+        root = "/integrations/archforge/"
+        query = {"diagram_id": diagram.pk, "mode": "dodat"}
+        upstream.return_value.status = 200
+        upstream.return_value.headers = {"Content-Type": "application/json", "Cache-Control": "public"}
+        upstream.return_value.read.return_value = b"{}"
+
+        self.assertEqual(self.client.get(root, query).status_code, 302)
+        for user in (self.viewer, self.unrelated):
+            self.client.force_login(user)
+            for path in ("", "api/chats/chat/messages", "api/diagrams/workspace/versions"):
+                with self.subTest(user=user.username, path=path):
+                    self.assertEqual(self.client.get(root + path, query).status_code, 404)
+        upstream.assert_not_called()
+
+        self.client.force_login(self.assignee)
+        self.assertEqual(self.client.get(root, query).status_code, 200)
+        response = self.client.get(root + "api/chats/chat/messages", query)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("private", response["Cache-Control"])
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(
+            upstream.call_args.args[0].get_header("X-dodat-diagram-id"), str(diagram.pk)
+        )
+        self.assertEqual(self.client.get(root + "index.html", query).status_code, 404)
+
+        DATSectionResponsible.objects.filter(section=self.source_section).delete()
+        upstream.reset_mock()
+        self.assertEqual(self.client.get(root + "api/chats/chat/messages", query).status_code, 404)
+        upstream.assert_not_called()
+
+    @override_settings(
+        ARCHFORGE_INTERNAL_URL="http://frontend-dodat",
+        ARCHFORGE_CONNECTOR_SECRET="test-secret",
+        DRAWIO_PUBLIC_URL="/diagrams/drawio/proxy/",
+    )
+    @mock.patch("diagrams.archforge_connector._upstream.open")
+    def test_archforge_trusted_editor_config_and_csrf(self, upstream):
+        diagram = DrawIODiagram.objects.create(title="Draw.io", owner=self.owner)
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.owner)
+        root = "/integrations/archforge/api/"
+        query = {"diagram_id": diagram.pk}
+        config = client.get(
+            root + "integrations/dodat/editor-config",
+            {**query, "drawio_url": "https://other.example/editor"},
+        )
+        self.assertEqual(config.status_code, 200)
+        self.assertTrue(config.json()["drawioUrl"].startswith("http://testserver/diagrams/drawio/proxy/?"))
+        url = root + f"chats/chat?diagram_id={diagram.pk}"
+        self.assertEqual(client.put(url, "{}", content_type="application/json").status_code, 403)
+        workspace = root + f"integrations/dodat/workspace?diagram_id={diagram.pk}"
+        self.assertEqual(client.get(workspace).status_code, 405)
+        self.assertEqual(client.post(workspace, "{}", content_type="application/json").status_code, 403)
+        upstream.assert_not_called()
+        token = client.get(root + "integrations/dodat/csrf-token", query).json()["csrf_token"]
+        upstream.return_value.status = 200
+        upstream.return_value.headers = {"Content-Type": "application/json"}
+        upstream.return_value.read.return_value = b"{}"
+        with mock.patch.object(DrawIODiagram, "read_xml", return_value="<mxGraphModel/>"):
+            result = client.post(
+                workspace, '{"name":"Other title","xml":"other"}',
+                content_type="application/json", headers={"X-CSRFToken": token},
+            )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(
+            json.loads(upstream.call_args.args[0].data),
+            {"name": diagram.title, "xml": "<mxGraphModel/>"},
+        )
+
+    @override_settings(ARCHFORGE_INTERNAL_URL="http://frontend-dodat", ARCHFORGE_CONNECTOR_SECRET="test-secret")
+    @mock.patch("diagrams.archforge_connector._upstream.open")
+    def test_archforge_event_stream_stops_when_edit_access_is_revoked(self, upstream):
+        diagram = DrawIODiagram.objects.create(title="Draw.io", owner=self.owner, dat=self.source_dat)
+        diagram.sections.add(self.source_section)
+        self.client.force_login(self.assignee)
+        upstream.return_value.status = 200
+        upstream.return_value.headers = {"Content-Type": "text/event-stream"}
+        upstream.return_value.read1.side_effect = [b"data: first\n\n", b"data: second\n\n", b""]
+        response = self.client.get(
+            "/integrations/archforge/api/diagrams/workspace/events", {"diagram_id": diagram.pk}
+        )
+        self.assertEqual(response.status_code, 200)
+        stream = iter(response.streaming_content)
+        self.assertEqual(next(stream), b"data: first\n\n")
+        DATSectionResponsible.objects.filter(section=self.source_section).delete()
+        self.assertEqual(list(stream), [])
+        upstream.return_value.close.assert_called_once()
 
     def test_terminal_dat_blocks_edits_even_for_global_admin(self):
         with mock.patch("diagrams.access.workflow_has_capability", return_value=True):

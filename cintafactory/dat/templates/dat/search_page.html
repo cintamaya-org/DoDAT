@@ -5,6 +5,7 @@
 {% block extrahead %}
   {{ block.super }}
   <script src="{% static 'js/dat_search_filters.js' %}" defer></script>
+  <script src="{% static 'js/application_picker.js' %}" defer></script>
 {% endblock %}
 
 {% block content %}
@@ -27,15 +28,15 @@
         </summary>
         <div class="dat-search-page__filters-panel">
           <div class="dat-search-page__filters-body">
-            <p class="dat-search-page__filters-title">Filtres avancés</p>
+            <p class="dat-search-page__filters-title">Type de recherche</p>
             <div class="dat-search-page__filters-options">
               <input type="hidden" name="applications" value="0">
-              <label class="topbar-search__filter dat-search-page__filter-option">
+              <label class="topbar-search__filter dat-search-page__filter-option{% if include_applications %} is-selected{% endif %}">
                 <input type="checkbox" name="applications" value="1" {% if include_applications %}checked{% endif %}>
                 <span>Applications</span>
               </label>
               <input type="hidden" name="dats" value="0">
-              <label class="topbar-search__filter dat-search-page__filter-option">
+              <label class="topbar-search__filter dat-search-page__filter-option{% if include_dats %} is-selected{% endif %}">
                 <input type="checkbox" name="dats" value="1" data-search-dats-toggle {% if include_dats %}checked{% endif %}>
                 <span>DAT</span>
               </label>

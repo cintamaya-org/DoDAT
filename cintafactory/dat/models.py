@@ -72,6 +72,14 @@ class Application(models.Model):
     code = models.SlugField(max_length=64, unique=True, verbose_name="Code")
     name = models.CharField(max_length=200, verbose_name="Nom")
     description = models.TextField(blank=True, verbose_name="Description")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="created_applications",
+        null=True,
+        blank=True,
+        verbose_name="Créé par",
+    )
     business_direction = models.ForeignKey(
         "users.BusinessDirection",
         on_delete=models.PROTECT,

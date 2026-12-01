@@ -5,6 +5,19 @@
       return;
     }
     form.dataset.filtersInitialized = '1';
+
+    form.querySelectorAll('.dat-search-page__filter-option input[type="checkbox"]').forEach(function (checkbox) {
+      var chip = checkbox.closest('.dat-search-page__filter-option');
+      if (!chip) {
+        return;
+      }
+      var updateChipState = function () {
+        chip.classList.toggle('is-selected', checkbox.checked);
+      };
+      checkbox.addEventListener('change', updateChipState);
+      updateChipState();
+    });
+
     var toggle = form.querySelector('[data-search-dats-toggle]');
     var datFilters = form.querySelector('[data-search-dat-filters]');
     if (!toggle || !datFilters) {

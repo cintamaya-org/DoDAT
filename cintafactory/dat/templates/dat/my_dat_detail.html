@@ -15,6 +15,7 @@
 />
 <script src="{% static 'js/tooltip_utils.js' %}" defer></script>
 <script src="{% static 'js/dat_workflow_diagram.js' %}" defer></script>
+<script src="{% static 'js/dat_detail_toggle.js' %}" defer></script>
 {% if selected_section_slug == "validation" %}{% include 'workflows/partials/review_assets.html' %}{% endif %}
 {% endblock %}
 
@@ -107,87 +108,7 @@
         Historique du dossier
       </span>
       {% if history_entries %}
-        <div class="responsive-table dat-history-table">
-          <table class="highlight">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Action</th>
-                <th>Utilisateur</th>
-                <th>Détails</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for entry in history_entries %}
-                <tr>
-                  <td>{{ entry.performed_at|date:"d/m/Y" }} à {{ entry.performed_at|time:"H\\hi" }}</td>
-                  <td>{{ entry.get_action_display }}</td>
-                  <td>{{ entry.actor_name }}</td>
-                  <td>
-                    {% if entry.action == history_actions.STATUS_CHANGED %}
-                      Passage de <strong>{{ entry.details.from|default:"-" }}</strong> à <strong>{{ entry.details.to|default:"-" }}</strong>.
-                    {% elif entry.action == history_actions.OWNER_CHANGED %}
-                      Responsable : <strong>{{ entry.details.from_username|default:"-" }}</strong> -> <strong>{{ entry.details.to_username|default:"-" }}</strong>.
-                    {% elif entry.action == history_actions.UPDATED %}
-                      {% if entry.details.changes %}
-                        <ul>
-                          {% for field, data in entry.details.changes.items %}
-                            <li>
-                              <strong>{{ field|capfirst }}</strong> :
-                              <span>{{ data.from|default:"-" }}</span> -> <span>{{ data.to|default:"-" }}</span>
-                            </li>
-                          {% endfor %}
-                        </ul>
-                      {% else %}
-                        —
-                      {% endif %}
-                    {% elif entry.action == history_actions.RESPONSIBLE_VALIDATION %}
-                      {% with details=entry.details %}
-                        {% if details.section %}
-                          Section <strong>{{ details.section.title|default:details.section.slug }}</strong>
-                          {% if details.section.slug %}
-                            (<code>{{ details.section.slug }}</code>)
-                          {% endif %}
-                          :
-                        {% endif %}
-                        {% if details.from or details.to %}
-                          <strong>{{ details.from|default:"-" }}</strong> -> <strong>{{ details.to|default:"-" }}</strong>.
-                        {% else %}
-                          Validation référent mise à jour.
-                        {% endif %}
-                      {% endwith %}
-                    {% elif entry.action == history_actions.SECTION_UPDATED %}
-                      {% with details=entry.details %}
-                        {% if details.section %}
-                          Section <strong>{{ details.section.title|default:details.section.slug }}</strong>
-                          {% if details.section.slug %}
-                            (<code>{{ details.section.slug }}</code>)
-                          {% endif %}
-                          :
-                        {% endif %}
-                        {% if details.changes %}
-                          <ul>
-                            {% for key, change in details.changes.items %}
-                              <li>
-                                {% if change.part %}<strong>{{ change.part }}</strong> · {% endif %}
-                                <span>{{ change.label|default:key }}</span> :
-                                <span>{{ change.from|default:"-" }}</span> -> <span>{{ change.to|default:"-" }}</span>
-                              </li>
-                            {% endfor %}
-                          </ul>
-                        {% else %}
-                          —
-                        {% endif %}
-                      {% endwith %}
-                    {% else %}
-                      —
-                    {% endif %}
-                  </td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
+        {% include "dat/partials/dat_history_table.html" with table_class="dat-history-table" history_entries=history_entries history_actions=history_actions only %}
       {% else %}
         <p class="u-m-0">Aucun événement n'a encore été enregistré.</p>
       {% endif %}

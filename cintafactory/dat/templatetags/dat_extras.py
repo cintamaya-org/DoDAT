@@ -14,9 +14,11 @@ from django import template
 
 from django.urls import NoReverseMatch, reverse
 from diagrams.models import DrawIODiagram
+from dat.history_display import history_display
 from dat.sections import SECTION_BLUEPRINT_MAP
 
 register = template.Library()
+register.filter("dat_history_display", history_display)
 
 DEFAULT_ICON_VARIANT = "material-icons"
 MATERIAL_SYMBOLS_VARIANT = "material-symbols-outlined"

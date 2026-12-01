@@ -73,7 +73,7 @@ class SearchPageFilters:
 
 class SearchApplicationChoiceField(forms.ModelChoiceField):
     def label_from_instance(self, obj):
-        return f"{obj.code} — {obj.name}"
+        return obj.name_with_code()
 
 
 class SearchOwnerChoiceField(forms.ModelChoiceField):
@@ -115,12 +115,34 @@ class SearchPageFilterForm(forms.Form):
             pk__in=visible_dats.values("owner_id")
         ).order_by("username", "pk")
         for name in ("application", "business_direction", "owner"):
-            self.fields[name].widget.attrs.update({
+            attrs = {
                 "class": "browser-default",
                 "data-remote-select-url": reverse("dat:search_filter_options", args=[name]),
                 "data-remote-select-limit": SEARCH_FILTER_OPTIONS_LIMIT,
                 "data-remote-select-placeholder": f"Rechercher : {self.fields[name].label.lower()}",
-            })
+            }
+            if name == "application":
+                attrs.update(
+                    {
+                        "data-application-picker": "true",
+                        "data-custom-picker": "true",
+                        "data-picker-name": "application",
+                        "data-picker-plural": "applications",
+                        "data-picker-badge": "Application",
+                        "data-remote-select-placeholder": "Rechercher une application (code ou nom)",
+                    }
+                )
+            elif name == "business_direction":
+                attrs.update(
+                    {
+                        "data-custom-picker": "true",
+                        "data-picker-name": "direction métier",
+                        "data-picker-plural": "directions métier",
+                        "data-picker-badge": "Direction métier",
+                        "data-remote-select-placeholder": "Rechercher une direction métier",
+                    }
+                )
+            self.fields[name].widget.attrs.update(attrs)
         for name in ("created_from", "created_to", "updated_from", "updated_to"):
             self.fields[name].input_formats = ["%Y-%m-%d"]
             self.fields[name].widget = forms.DateInput(attrs={"type": "date", "class": "browser-default"}, format="%Y-%m-%d")
@@ -141,7 +163,7 @@ class SearchPageFilterForm(forms.Form):
 
     def limit_rendered_choices(self):
         # Validate against the full authorized queryset, render only selected options.
-        # Remaining choices are fetched in bounded batches by remote_select.js.
+        # Remaining choices are fetched by the remote picker scripts.
         for name in ("application", "business_direction", "owner"):
             field = self.fields[name]
             selected = self.cleaned_data.get(name)

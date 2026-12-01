@@ -6,16 +6,12 @@
   {{ block.super }}
   <script src="{% static 'js/tooltip_utils.js' %}" defer></script>
   <script src="{% static 'js/dat_list.js' %}" defer></script>
+  <script src="{% static 'js/dat_detail_toggle.js' %}" defer></script>
 {% endblock %}
 {% block content %}
 <div class="card cinta-card">
   <div class="card-content">
-      <div class="page-header">
-      {% if can_create_dat %}
-        <a href="/dat/manage/dats/crud/add/" class="btn waves-effect waves-light cinta-btn-primary">Ajouter un DAT</a>
-      {% endif %}
-    </div>
-    <form method="get" class="dat-list__filters u-mt-1 u-gap-0-5">
+    <form method="get" class="dat-list__filters u-gap-0-5{% if can_create_dat %} dat-list__filters--with-create{% endif %}">
       {% include "dat/partials/list_search_field.html" with input_id="dat-search" label="DAT" placeholder="Référence ou titre" search_query=search_query only %}
       <div class="dat-list__search" data-application-options-url="{% url 'dat:my_application_options' %}">
         <label for="dat-application-search">Application</label>
@@ -37,6 +33,9 @@
         </div>
       </div>
       <button type="submit" class="btn waves-effect waves-light cinta-btn-primary">Rechercher</button>
+      {% if can_create_dat %}
+        <a href="/dat/manage/dats/crud/add/" class="btn waves-effect waves-light cinta-btn-primary dat-list__create">Ajouter un DAT</a>
+      {% endif %}
       {% if search_query or application_filter %}
         <a href="." class="btn-flat waves-effect dat-list__reset">Réinitialiser</a>
       {% endif %}
@@ -71,5 +70,4 @@
   </div>
 </div>
   {% include "components/_workflow_tooltip.html" with tooltip_id="dat-list-section-tooltip" only %}
-  {% comment %} <p><a class="btn" href="/dat/manage/dats/crud/add/">Ajouter un DAT</a></p> {% endcomment %}
 {% endblock %}

@@ -10,12 +10,14 @@ from typing import Dict, List, Optional, Set
 
 from django import forms
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.conf import settings
 from django.db import transaction
-from django.urls import reverse, reverse_lazy
+from django.urls import reverse
 from django.utils.safestring import mark_safe
 
+from cintafactory.select_options import MAX_REMOTE_SELECT_RESULTS
 
 from users.models import Role
 from diagrams.references import prepare_diagram_references
@@ -199,16 +201,45 @@ class DATForm(DATReferenceForm):
         self._required_roles: Set[str] = self._determine_required_roles()
 
         if "application" in self.fields:
-            refresh_url = reverse_lazy("dat:application_options")
+            application_field = self.fields["application"]
+            application_field.widget.attrs.update(
+                {
+                    "class": "browser-default",
+                    "data-application-picker": "true",
+                    "data-remote-select-url": reverse("dat:application_options"),
+                    "data-remote-select-limit": str(MAX_REMOTE_SELECT_RESULTS),
+                    "data-remote-select-placeholder": "Rechercher une application (code ou nom)",
+                    "data-remote-select-lazy": "true",
+                }
+            )
+
+            raw_application = (
+                self.data.get(self.add_prefix("application"))
+                if self.is_bound
+                else self.initial.get("application", getattr(self.instance, "application_id", None))
+            )
+            if hasattr(raw_application, "pk"):
+                raw_application = raw_application.pk
+            selected_application = None
+            if raw_application:
+                try:
+                    selected_application = application_field.queryset.filter(pk=raw_application).first()
+                except (TypeError, ValueError, ValidationError):
+                    selected_application = None
+
+            application_choices = []
+            if application_field.empty_label is not None:
+                application_choices.append(("", application_field.empty_label))
+            if selected_application is not None:
+                application_choices.append(
+                    (selected_application.pk, application_field.label_from_instance(selected_application))
+                )
+            application_field.choices = application_choices
             self.fields["application"].help_text = mark_safe(
                 '<div class="application-field-actions">'
                 '<a class="btn waves-effect waves-light cinta-btn-primary" '
                 'href="/dat/manage/applications/crud/add/" target="_blank" rel="noopener">'
-                '<i class="material-icons left" aria-hidden="true">add_circle</i>Creer une application</a>'
-                f'<button type="button" '
-                f'class="btn waves-effect waves-light cinta-btn-primary application-refresh-btn" '
-                f'data-refresh-url="{refresh_url}">'
-                '<i class="material-icons left" aria-hidden="true">refresh</i>Actualiser la liste</button>'
+                '<i class="material-icons left" aria-hidden="true">add_circle</i>Créer une application</a>'
                 "</div>"
             )
 

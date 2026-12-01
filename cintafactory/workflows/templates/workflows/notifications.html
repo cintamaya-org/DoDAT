@@ -165,29 +165,20 @@
                     Afficher tout
                   </button>
                 </div>
-                <div class="wf-notification__actions">
-                  <form method="post" action="{% url 'workflows:notifications' %}">
-                    {% csrf_token %}
-                    <input type="hidden" name="mark_notification" value="1">
-                    <input type="hidden" name="notification_source" value="{{ notification.source }}">
-                    <input type="hidden" name="notification_id" value="{% if notification.source == 'history' %}{{ notification.history.pk }}{% else %}{{ notification.user_notification.pk }}{% endif %}">
-                    <input type="hidden" name="page" value="{{ page_obj.number }}">
-                    <button type="submit" class="btn-flat"{% if not notification.is_unread %} disabled aria-disabled="true"{% endif %}>
-                      {% if notification.is_unread %}Marquer comme lue{% else %}Lue{% endif %}
-                    </button>
-                  </form>
-                </div>
                 {% if notification.raw_details_json %}
                   <div class="wf-notification__raw-details">
                     <button
                       type="button"
-                      class="wf-notification__raw-toggle btn-flat"
+                      class="btn-flat raw-json-toggle"
                       data-notification-raw-toggle
                       aria-label="Afficher le JSON brut"
                       aria-expanded="false"
                       aria-controls="wf-notification-raw-{{ forloop.counter }}"
-                    >&lt;&gt;</button>
-                    <pre id="wf-notification-raw-{{ forloop.counter }}" class="wf-notification__raw-code" hidden><code>{{ notification.raw_details_json }}</code></pre>
+                      title="Afficher le JSON brut"
+                    >
+                      <img src="{% static 'imgs/code-alt-svgrepo-com.svg' %}" width="24" height="24" alt="">
+                    </button>
+                    <pre id="wf-notification-raw-{{ forloop.counter }}" class="raw-json-code" tabindex="0" hidden><code>{{ notification.raw_details_json }}</code></pre>
                   </div>
                 {% endif %}
               </div>

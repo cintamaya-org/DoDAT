@@ -22,7 +22,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, Subquery
 from django.db.models.functions import TruncMonth
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.utils import timezone
@@ -48,7 +48,7 @@ from diagrams.validation import sanitize_diagram_title
 from cintafactory.french_messages import FrenchCreateMessageMixin, FrenchDeleteView, FrenchUpdateMessageMixin
 from cintafactory.url_safety import is_http_url
 from cintafactory.pagination import PaginatedMaterialListMixin, PaginatedModelViewSetMixin
-from cintafactory.select_options import normalize_remote_select_query
+from cintafactory.select_options import MAX_REMOTE_SELECT_RESULTS, normalize_remote_select_query
 
 from .attachments import (
     AttachmentSecurityError,
@@ -287,9 +287,20 @@ class MyApplicationListView(ModuleContextMixin, LoginRequiredMixin, ListView):
 
     def get_queryset(self):
         self.raw_search_query, self.search_query, self.search_too_short = get_list_search_query(self.request)
+        visible_dats = filter_dat_queryset_for_user(DAT.objects.all(), self.request.user).order_by()
+        latest_dat = (
+            visible_dats.filter(application_id=OuterRef("pk"))
+            .order_by("-created_at", "-pk")
+        )
         return (
             visible_application_queryset(self.request.user, query=self.search_query)
             .select_related("business_direction")
+            .annotate(
+                dat_count=Count("dats", filter=Q(dats__in=visible_dats), distinct=True),
+                last_dat_reference=Subquery(latest_dat.values("reference")[:1]),
+                last_dat_created_at=Subquery(latest_dat.values("created_at")[:1]),
+                last_dat_status=Subquery(latest_dat.values("status")[:1]),
+            )
             .order_by("name")
         )
 
@@ -301,6 +312,7 @@ class MyApplicationListView(ModuleContextMixin, LoginRequiredMixin, ListView):
             context["object_list"] = object_list
         total_applications = len(object_list) if isinstance(object_list, list) else object_list.count()
         context["total_applications"] = total_applications
+        context["can_create_application"] = user_can_create_dat_entities(self.request.user)
         context["can_manage_applications"] = user_can_manage_dat(self.request.user)
         context["search_query"] = self.raw_search_query
         context["search_too_short"] = self.search_too_short
@@ -3051,6 +3063,10 @@ class ApplicationCreateView(FrenchCreateMessageMixin, ModuleContextMixin, Create
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
 
+    def form_valid(self, form):
+        form.instance.created_by = self.request.user
+        return super().form_valid(form)
+
 
 class ApplicationUpdateView(FrenchUpdateMessageMixin, ModuleContextMixin, UpdateModelView):
     pass
@@ -3089,7 +3105,10 @@ def visible_application_queryset(user, *, query=""):
         .order_by()
         .values("application_id")
     )
-    applications = Application.objects.filter(pk__in=visible_application_ids)
+    visible_applications = Q(pk__in=visible_application_ids)
+    if getattr(user, "is_authenticated", False):
+        visible_applications |= Q(created_by_id=user.pk)
+    applications = Application.objects.filter(visible_applications)
     if query:
         applications = applications.filter(Q(code__icontains=query) | Q(name__icontains=query))
     return applications
@@ -4037,16 +4056,26 @@ def my_application_options(request):
 def application_options(request):
     if not (user_can_manage_dat(request.user) or user_can_create_dat_entities(request.user)):
         raise PermissionDenied
-    applications = (
-        Application.objects.filter(business_direction__isnull=False)
-        .order_by("name", "code")
-        .only("id", "name", "code")
+    query = normalize_remote_select_query(request.GET.get("q"))
+    applications = Application.objects.all()
+    if query:
+        applications = applications.filter(Q(code__icontains=query) | Q(name__icontains=query))
+    applications = list(
+        applications.order_by("name", "code", "pk")
+        .only("id", "name", "code")[: MAX_REMOTE_SELECT_RESULTS + 1]
     )
+    has_more = len(applications) > MAX_REMOTE_SELECT_RESULTS
     options = [
         {"value": application.pk, "label": application.name_with_code()}
-        for application in applications
+        for application in applications[:MAX_REMOTE_SELECT_RESULTS]
     ]
-    return JsonResponse({"options": options})
+    return JsonResponse(
+        {
+            "options": options,
+            "has_more": has_more,
+            "max_results": MAX_REMOTE_SELECT_RESULTS,
+        }
+    )
 
 
 @login_required

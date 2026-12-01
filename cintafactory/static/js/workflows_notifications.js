@@ -46,10 +46,9 @@
     const opening = rawBlock.hidden;
     rawBlock.hidden = !opening;
     rawButton.setAttribute("aria-expanded", String(opening));
-    rawButton.setAttribute(
-      "aria-label",
-      opening ? "Masquer le JSON brut" : "Afficher le JSON brut",
-    );
+    const label = opening ? "Masquer le JSON brut" : "Afficher le JSON brut";
+    rawButton.setAttribute("aria-label", label);
+    rawButton.title = label;
   });
 
   document.addEventListener("DOMContentLoaded", refreshDetailDisclosure);
