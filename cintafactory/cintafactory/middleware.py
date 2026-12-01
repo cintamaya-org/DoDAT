@@ -5,6 +5,7 @@
 from __future__ import annotations
 import uuid
 import re
+import logging
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -27,6 +28,7 @@ _SENSITIVE_ENDPOINT_PATTERNS = (
     re.compile(r"^/dat/my/[^/]+/sections/[^/]+/attachments/upload/?$"),
     re.compile(r"^/dat/manage/dats/import/?$"),
 )
+logger = logging.getLogger(__name__)
 
 
 class AppSecurityHeadersMiddleware:
@@ -56,6 +58,27 @@ class AppSecurityHeadersMiddleware:
                 "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; "
                 "connect-src 'none'; frame-src 'none'; worker-src 'none'; "
                 "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+            )
+        elif request.path == "/integrations/archforge" or request.path.startswith(
+            "/integrations/archforge/"
+        ):
+            # ArchForge's SvelteKit document uses an inline hydration bootstrap.
+            # Keep that exception scoped to its authenticated same-origin proxy.
+            drawio_origin = settings.DRAWIO_PUBLIC_ORIGIN
+            csp_policy = (
+                "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; "
+                "frame-ancestors 'self'; "
+                "img-src 'self' data: blob:; "
+                "script-src 'self' 'unsafe-inline' blob: "
+                "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; "
+                "script-src-elem 'self' 'unsafe-inline' blob: "
+                "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; "
+                "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com "
+                "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; "
+                "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; "
+                f"frame-src 'self' {drawio_origin}; "
+                "worker-src 'self' data: blob:; "
+                f"connect-src 'self' {drawio_origin} https://cdn.jsdelivr.net"
             )
         elif request.path.startswith("/diagrams/likec4/editor"):
             csp_policy = (
@@ -257,34 +280,65 @@ class RateLimitMiddleware:
         if self._is_excluded(request, config):
             return self.get_response(request)
 
+        is_api = self._is_api_request(request)
         sensitive_limit = self._sensitive_endpoint_limit(request)
         if sensitive_limit:
             client_ip = self._get_client_ip(request)
             if self._is_over_limit("sensitive", "ip", client_ip, sensitive_limit, 60):
-                return self._rate_limited_response(is_api=request.path.startswith("/api/"))
+                return self._rate_limited_response(
+                    request,
+                    is_api=is_api,
+                    scope="sensitive",
+                    bucket="ip",
+                    limit=sensitive_limit,
+                )
 
-        is_api = request.path.startswith("/api/")
         window_seconds = 60
         client_ip = self._get_client_ip(request)
 
         if is_api:
             api_limit = config["api"]["limit_per_ip_per_minute"]
             if self._is_over_limit("api", "ip", client_ip, api_limit, window_seconds):
-                return self._rate_limited_response(is_api=True)
+                return self._rate_limited_response(
+                    request,
+                    is_api=True,
+                    scope="api",
+                    bucket="ip",
+                    limit=api_limit,
+                )
             return self.get_response(request)
 
         app_ip_limit = config["app"]["limit_per_ip_per_minute"]
         if self._is_over_limit("app", "ip", client_ip, app_ip_limit, window_seconds):
-            return self._rate_limited_response(is_api=False)
+            return self._rate_limited_response(
+                request,
+                is_api=False,
+                scope="app",
+                bucket="ip",
+                limit=app_ip_limit,
+            )
 
         user = getattr(request, "user", None)
         if getattr(user, "is_authenticated", False):
             app_user_limit = config["app"]["limit_per_user_per_minute"]
             user_key = f"{user.pk}"
             if self._is_over_limit("app", "user", user_key, app_user_limit, window_seconds):
-                return self._rate_limited_response(is_api=False)
+                return self._rate_limited_response(
+                    request,
+                    is_api=False,
+                    scope="app",
+                    bucket="user",
+                    limit=app_user_limit,
+                )
 
         return self.get_response(request)
+
+    @staticmethod
+    def _is_api_request(request: HttpRequest) -> bool:
+        path = request.path or ""
+        return path.startswith("/api/") or path == "/integrations/archforge" or path.startswith(
+            "/integrations/archforge/"
+        )
 
     def _is_excluded(self, request: HttpRequest, config: dict) -> bool:
         path = request.path
@@ -340,7 +394,47 @@ class RateLimitMiddleware:
             cache.set(cache_key, current, timeout=window_seconds)
             return current
 
-    def _rate_limited_response(self, is_api: bool) -> HttpResponse:
+    def _rate_limited_response(
+        self,
+        request: HttpRequest,
+        *,
+        is_api: bool,
+        scope: str,
+        bucket: str,
+        limit: int,
+    ) -> HttpResponse:
+        user = getattr(request, "user", None)
+        user_id = getattr(user, "pk", None) if getattr(user, "is_authenticated", False) else None
+        logger.warning(
+            "Request rate limit exceeded",
+            extra={
+                "request_id": getattr(request, "request_id", "-"),
+                "path": request.path,
+                "method": request.method,
+                "user_id": user_id,
+                "extra_data": {
+                    "scope": scope,
+                    "bucket": bucket,
+                    "limit_per_minute": limit,
+                    "retry_after_seconds": 60,
+                    "archforge_integration": self._is_api_request(request)
+                    and request.path.startswith("/integrations/archforge"),
+                },
+            },
+        )
         if is_api:
-            return JsonResponse({"detail": "Rate limit exceeded."}, status=429)
-        return HttpResponse("Rate limit exceeded.", status=429)
+            response = JsonResponse(
+                {
+                    "detail": "Rate limit exceeded.",
+                    "code": "rate_limited",
+                    "retry_after": 60,
+                },
+                status=429,
+            )
+        else:
+            response = HttpResponse("Rate limit exceeded.", status=429)
+        response["Retry-After"] = "60"
+        response["X-RateLimit-Limit"] = str(limit)
+        response["X-RateLimit-Remaining"] = "0"
+        response["X-RateLimit-Scope"] = f"{scope}:{bucket}"
+        return response

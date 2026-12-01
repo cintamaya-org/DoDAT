@@ -46,7 +46,7 @@ services:
       CLAMAV_PORT: ${CLAMAV_PORT:-3310}
       CLAMAV_TIMEOUT: ${CLAMAV_TIMEOUT:-30}
       DRAWIO_BASE_URL: ${DRAWIO_BASE_URL:-http://drawio:8080}
-      DRAWIO_PUBLIC_URL: ${DRAWIO_PUBLIC_URL:-http://localhost:8102}
+      DRAWIO_PUBLIC_URL: ${DRAWIO_PUBLIC_URL:-/diagrams/drawio/proxy/}
       DRAWIO_LIBS: ${DRAWIO_LIBS:-general}
       DRAWIO_CLIBS: ${DRAWIO_CLIBS:-}
       ARCHFORGE_INTERNAL_URL: ${ARCHFORGE_INTERNAL_URL:-}
@@ -99,9 +99,12 @@ services:
       - "${DEV_BIND_ADDRESS:-127.0.0.1}:5433:5432"
 
   drawio:
-    image: jgraph/drawio
+    # ArchForge embed depends on studio-bridge.js to report editor readiness.
+    build:
+      context: ../ArchForge/drawio
     container_name: test_factory_drawio
     environment:
+      DRAWIO_SELF_CONTAINED: "1"
       EXPORT_URL: http://drawio-export:8000/export
     ports:
       - "${DEV_BIND_ADDRESS:-127.0.0.1}:${DRAWIO_HOST_PORT:-8102}:8080"

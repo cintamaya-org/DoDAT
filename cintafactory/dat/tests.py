@@ -26,6 +26,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from cintafactory.logging.logging_utils import bind_request_context, clear_request_context
+from cintafactory.select_options import MAX_REMOTE_SELECT_RESULTS
 
 from diagrams.models import DrawIODiagram
 from users.models import BusinessDirection, BusinessGroup, Role, TechnicalDirection
@@ -266,25 +267,65 @@ class ApplicationOptionsViewTest(TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertIn("options", payload)
+        self.assertIn("has_more", payload)
+        self.assertEqual(payload["max_results"], MAX_REMOTE_SELECT_RESULTS)
         labels = [option["label"] for option in payload["options"]]
         self.assertEqual(labels, sorted(labels))
 
-    def test_refresh_returns_new_applications_without_cache(self):
+    def test_search_matches_application_code_and_name(self):
         self.client.force_login(self.staff)
-        first_response = self.client.get(self.url)
+
+        one_character_response = self.client.get(self.url, {"q": "a"})
+        self.assertEqual(one_character_response.status_code, 200)
+        self.assertEqual(
+            [option["label"] for option in one_character_response.json()["options"]],
+            ["App One (app-1)", "App Two (app-2)"],
+        )
+
+        code_response = self.client.get(self.url, {"q": "APP-1"})
+        self.assertEqual(code_response.status_code, 200)
+        self.assertEqual(
+            [option["label"] for option in code_response.json()["options"]],
+            ["App One (app-1)"],
+        )
+
+        name_response = self.client.get(self.url, {"q": "two"})
+        self.assertEqual(name_response.status_code, 200)
+        self.assertEqual(
+            [option["label"] for option in name_response.json()["options"]],
+            ["App Two (app-2)"],
+        )
+
+    def test_options_are_bounded_and_report_more_results(self):
+        direction = get_default_business_direction()
+        for index in range(MAX_REMOTE_SELECT_RESULTS + 1):
+            Application.objects.create(
+                code=f"limited-{index:02d}",
+                name=f"Limited application {index:02d}",
+                business_direction=direction,
+            )
+
+        self.client.force_login(self.staff)
+        response = self.client.get(self.url, {"q": "limited-"})
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(len(payload["options"]), MAX_REMOTE_SELECT_RESULTS)
+        self.assertTrue(payload["has_more"])
+
+    def test_search_results_stay_current_without_cache(self):
+        self.client.force_login(self.staff)
+        first_response = self.client.get(self.url, {"q": "new-application"})
         self.assertEqual(first_response.status_code, 200)
         self.assertIn("no-store", first_response["Cache-Control"])
-        self.assertNotIn(
-            "New application (new-application)",
-            [option["label"] for option in first_response.json()["options"]],
-        )
+        self.assertEqual(first_response.json()["options"], [])
 
         application = Application.objects.create(
             code="new-application",
             name="New application",
             business_direction=get_default_business_direction(),
         )
-        refreshed_response = self.client.get(self.url)
+        refreshed_response = self.client.get(self.url, {"q": "new-application"})
 
         self.assertEqual(refreshed_response.status_code, 200)
         self.assertIn("no-store", refreshed_response["Cache-Control"])
@@ -293,14 +334,16 @@ class ApplicationOptionsViewTest(TestCase):
             refreshed_response.json()["options"],
         )
 
-    def test_skips_applications_without_direction(self):
-        Application.objects.create(code="app-3", name="Sans direction", business_direction=None)
+    def test_includes_applications_without_direction(self):
+        application = Application.objects.create(code="app-3", name="Sans direction", business_direction=None)
         self.client.force_login(self.staff)
-        response = self.client.get(self.url)
+        response = self.client.get(self.url, {"q": "app-3"})
         self.assertEqual(response.status_code, 200)
         payload = response.json()
-        option_labels = [option["label"] for option in payload["options"]]
-        self.assertNotIn("Sans direction (app-3)", option_labels)
+        self.assertEqual(
+            payload["options"],
+            [{"value": str(application.pk), "label": "Sans direction (app-3)"}],
+        )
 
 
 class MyApplicationOptionsViewTest(TestCase):
@@ -584,6 +627,23 @@ class SearchPageViewTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.context["search_results"])
         self.assertTrue(all(item["type"] == "application" for item in response.context["search_results"]))
+
+    def test_advanced_application_filter_uses_shared_application_picker(self):
+        self.client.force_login(self.staff)
+        response = self.client.get(
+            self.url,
+            {"application": self.application.pk, "applications": "0", "dats": "1"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-application-picker="true"')
+        self.assertContains(response, "Rechercher une application (code ou nom)")
+        self.assertContains(response, 'js/application_picker.js')
+        self.assertContains(response, self.application.name_with_code())
+        self.assertEqual(
+            response.context["filter_form"].fields["application"].queryset.count(),
+            1,
+        )
 
     def test_requires_at_least_one_filter(self):
         self.client.force_login(self.staff)
@@ -1269,6 +1329,10 @@ class DatParticipantAssignmentFormTest(TestCase):
         url = "/dat/manage/dats/crud/add/"
         form_page = self.client.get(url)
         self.assertContains(form_page, "Laissez vide pour attribuer la prochaine version")
+        self.assertContains(form_page, 'data-remote-select-lazy="true"')
+        self.assertContains(form_page, "Rechercher une application (code ou nom)")
+        self.assertContains(form_page, "Créer une application")
+        self.assertNotContains(form_page, "Actualiser la liste")
         html = form_page.content.decode()
         self.assertLess(html.index('id="id_application"'), html.index('id="id_reference"'))
         response = self.client.post(url, self._build_form_data(reference=""))
@@ -1280,6 +1344,38 @@ class DatParticipantAssignmentFormTest(TestCase):
         self.assertIn("reference", edit.errors)
         dat.refresh_from_db()
         self.assertEqual(dat.reference, "001")
+
+    def test_application_picker_uses_bounded_lazy_search_and_keeps_validation_queryset(self):
+        form = DATForm(user=self.porteur)
+        field = form.fields["application"]
+
+        self.assertEqual(field.queryset.count(), Application.objects.count())
+        self.assertEqual(
+            field.widget.attrs["data-remote-select-url"],
+            reverse("dat:application_options"),
+        )
+        self.assertEqual(field.widget.attrs["data-remote-select-limit"], str(MAX_REMOTE_SELECT_RESULTS))
+        self.assertEqual(field.widget.attrs["data-remote-select-lazy"], "true")
+        self.assertEqual([value for value, _label in field.choices if value], [])
+
+        bound_form = DATForm(data=self._build_form_data(), user=self.porteur)
+        self.assertTrue(bound_form.is_valid(), bound_form.errors)
+        self.assertEqual(
+            [str(value) for value, _label in bound_form.fields["application"].choices if value],
+            [str(self.application.pk)],
+        )
+
+        dat = DAT.objects.create(
+            reference="DAT-FORM-EDIT",
+            title="Edit form DAT",
+            application=self.application,
+            owner=self.porteur,
+        )
+        edit_form = DATForm(instance=dat, user=self.porteur)
+        self.assertEqual(
+            [str(value) for value, _label in edit_form.fields["application"].choices if value],
+            [str(self.application.pk)],
+        )
 
     def test_creation_redirects_and_displays_one_success_notification(self):
         self.client.force_login(self.porteur)
