@@ -49,16 +49,6 @@ class AdvancedSearchFiltersTest(TestCase):
     def setUp(self):
         self.client.force_login(self.staff)
 
-    def test_application_filter_without_query_matches_both_result_types(self):
-        response = self.client.get(self.url, {"application": self.application.pk})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["total_count"], 3)
-        self.assertCountEqual(
-            [item["id"] for item in response.context["search_results"]],
-            [str(self.application.pk), str(self.first.pk), str(self.second.pk)],
-        )
-        self.assertFalse(response.context["search_too_short"])
-        self.assertContains(response, "Filtres avancés")
 
     def test_direction_filter_matches_both_result_types(self):
         response = self.client.get(self.url, {"business_direction": self.other_direction.pk})

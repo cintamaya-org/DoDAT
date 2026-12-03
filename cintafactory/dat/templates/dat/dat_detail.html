@@ -14,6 +14,7 @@
 />
 <script src="{% static 'js/tooltip_utils.js' %}" defer></script>
 <script src="{% static 'js/dat_workflow_diagram.js' %}" defer></script>
+<script src="{% static 'js/dat_detail_toggle.js' %}" defer></script>
 {% endblock %}
 
 {% block left-panel %}
@@ -33,7 +34,7 @@
           <span>{{ dat.title }}</span>
         </h5>
         <div class="dat-section-card__actions">
-          <span class="chip blue lighten-4" title="Statut actuel">{{ dat.get_status_display }}</span>
+          <span class="cinta-status-badge cinta-status-badge--{{ dat.status_tone }}" title="Statut actuel">{{ dat.get_status_display }}</span>
           {% if dat.owner %}
             <span class="chip grey lighten-3" title="Responsable">{{ dat.owner }}</span>
           {% endif %}
@@ -192,87 +193,7 @@
       Historique du dossier
     </h5>
     {% if history_entries %}
-      <div class="responsive-table dat-section-history-table">
-        <table class="highlight">
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Action</th>
-              <th>Utilisateur</th>
-              <th>Détails</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for entry in history_entries %}
-              <tr>
-                <td>{{ entry.performed_at|date:"d/m/Y" }} à {{ entry.performed_at|time:"H\\hi" }}</td>
-                <td>{{ entry.get_action_display }}</td>
-                <td>{{ entry.actor_name }}</td>
-                <td>
-                    {% if entry.action == history_actions.STATUS_CHANGED %}
-                      Passage de <strong>{{ entry.details.from|default:"-" }}</strong> à <strong>{{ entry.details.to|default:"-" }}</strong>.
-                    {% elif entry.action == history_actions.OWNER_CHANGED %}
-                      Responsable : <strong>{{ entry.details.from_username|default:"-" }}</strong> -> <strong>{{ entry.details.to_username|default:"-" }}</strong>.
-                    {% elif entry.action == history_actions.UPDATED %}
-                      {% if entry.details.changes %}
-                        <ul>
-                          {% for field, data in entry.details.changes.items %}
-                            <li>
-                              <strong>{{ field|capfirst }}</strong> :
-                              <span>{{ data.from|default:"-" }}</span> -> <span>{{ data.to|default:"-" }}</span>
-                            </li>
-                          {% endfor %}
-                        </ul>
-                      {% else %}
-                        —
-                      {% endif %}
-                    {% elif entry.action == history_actions.RESPONSIBLE_VALIDATION %}
-                      {% with details=entry.details %}
-                        {% if details.section %}
-                          Section <strong>{{ details.section.title|default:details.section.slug }}</strong>
-                          {% if details.section.slug %}
-                            (<code>{{ details.section.slug }}</code>)
-                          {% endif %}
-                          :
-                        {% endif %}
-                        {% if details.from or details.to %}
-                          <strong>{{ details.from|default:"-" }}</strong> -> <strong>{{ details.to|default:"-" }}</strong>.
-                        {% else %}
-                          Validation référent mise à jour.
-                        {% endif %}
-                      {% endwith %}
-                    {% elif entry.action == history_actions.SECTION_UPDATED %}
-                      {% with details=entry.details %}
-                        {% if details.section %}
-                          Section <strong>{{ details.section.title|default:details.section.slug }}</strong>
-                          {% if details.section.slug %}
-                            (<code>{{ details.section.slug }}</code>)
-                        {% endif %}
-                        :
-                      {% endif %}
-                      {% if details.changes %}
-                        <ul>
-                          {% for key, change in details.changes.items %}
-                            <li>
-                              {% if change.part %}<strong>{{ change.part }}</strong> · {% endif %}
-                              <span>{{ change.label|default:key }}</span> :
-                              <span>{{ change.from|default:"-" }}</span> -> <span>{{ change.to|default:"-" }}</span>
-                            </li>
-                          {% endfor %}
-                        </ul>
-                      {% else %}
-                        -
-                      {% endif %}
-                    {% endwith %}
-                  {% else %}
-                    -
-                  {% endif %}
-                </td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
+      {% include "dat/partials/dat_history_table.html" with table_class="dat-section-history-table" history_entries=history_entries history_actions=history_actions only %}
     {% else %}
       <p class="dat-section-history-empty">Aucun événement n'a encore été enregistré.</p>
     {% endif %}
@@ -334,7 +255,7 @@
                     {% if item.kind == "validation" %}
                       {% if entry.action == history_actions.RESPONSIBLE_VALIDATION %}
                         <div class="dat-section-history-entry">
-                          <span class="chip green lighten-4">Validation référent</span>
+                          <span class="cinta-status-badge cinta-status-badge--validated">Validation référent</span>
                         </div>
                         {% with details=entry.details %}
                           {% if details.section %}
@@ -352,7 +273,7 @@
                         {% endwith %}
                       {% else %}
                         <div class="dat-section-history-entry">
-                          <span class="chip green lighten-4">Validation</span>
+                        <span class="cinta-status-badge cinta-status-badge--validated">Validation</span>
                         </div>
                         {% if entry.details.from or entry.details.to %}
                           Passage de <strong>{{ entry.details.from|default:"-" }}</strong> à <strong>{{ entry.details.to|default:"-" }}</strong>.
@@ -363,9 +284,9 @@
                     {% else %}
                       <div class="dat-section-history-entry">
                         {% if entry.action == "cleared" %}
-                          <span class="chip blue lighten-4">Réserve levée</span>
+                          <span class="cinta-status-badge cinta-status-badge--validated">Réserve levée</span>
                         {% else %}
-                          <span class="chip grey lighten-3">Mise en réserve</span>
+                          <span class="cinta-status-badge cinta-status-badge--reserve">Mise en réserve</span>
                         {% endif %}
                       </div>
                       {% if entry.section_title or entry.section_slug %}

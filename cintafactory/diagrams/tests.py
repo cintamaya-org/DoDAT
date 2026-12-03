@@ -313,6 +313,35 @@ class LikeC4ExportBaselineTests(TestCase):
         self.assertEqual(kwargs["dimensions"]["outcome"], "http_error")
 
 
+@override_settings(
+    DRAWIO_BASE_URL="http://drawio:8080",
+    DRAWIO_PROXY_ALLOWED_UPSTREAM_HOSTS="drawio",
+)
+class DrawioProxyEditorModeTests(SimpleTestCase):
+    @patch("diagrams.views.urlopen")
+    def test_legacy_embed_opens_native_editor_and_keeps_custom_libraries(self, upstream):
+        path = reverse("diagrams:drawio_proxy_root").rstrip("/")
+        query = "embed=1&proto=json&clibs=Uhttp%3A%2F%2Ftestserver%2Fone.xml;Uhttp%3A%2F%2Ftestserver%2Ftwo.xml"
+        response = self.client.get(f"{path}?{query}")
+        self.assertRedirects(response, f"{path}/?{query}", status_code=301, fetch_redirect_response=False)
+        response = self.client.get(response.url)
+        self.assertRedirects(response, f"{path}/?{query}&archforgeBridge=0", fetch_redirect_response=False)
+        upstream.assert_not_called()
+
+    @patch("diagrams.views.urlopen")
+    def test_explicit_editor_modes_are_forwarded_to_drawio(self, upstream):
+        response = upstream.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b"<html></html>"
+        response.headers = {"Content-Type": "text/html"}
+        for mode in ("0", "1"):
+            with self.subTest(mode=mode):
+                query = f"embed=1&archforgeBridge={mode}"
+                result = self.client.get(f"{reverse('diagrams:drawio_proxy_root')}?{query}")
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(upstream.call_args.args[0].full_url, f"http://drawio:8080?{query}")
+
+
 class ProxySecurityTests(TestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -571,7 +600,7 @@ class DiagramCoverageHelperTests(TestCase):
             public_url = views._resolve_public_drawio_url(request)
             embed_url = views._build_embed_url(
                 ["https://app.example.test/static/one.xml"],
-                "/local/editor/?mode=edit#canvas",
+                "/local/editor/?mode=edit&archforgeBridge=1#canvas",
                 request,
             )
 
@@ -584,6 +613,7 @@ class DiagramCoverageHelperTests(TestCase):
         self.assertEqual(params["mode"], ["edit"])
         self.assertEqual(params["libs"], ["custom-libraries"])
         self.assertEqual(params["embed"], ["1"])
+        self.assertEqual(params["archforgeBridge"], ["0"])
         self.assertIn("one.xml", params["clibs"][0])
         self.assertEqual(views._origin_from("https://editor.example.test/path"), "https://editor.example.test")
 

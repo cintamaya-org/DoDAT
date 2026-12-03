@@ -7,12 +7,15 @@ function initializeWorkflowReview() {
   let canvas;
   const scroll = find('.review-scroll');
   const workbench = find('.review-workbench');
+  const floatingDetails = root.hasAttribute('data-floating-review-details');
+  const details = find('.review-details');
   const dialog = find('.review-fullscreen');
   const search = find('.review-search input');
   const results = find('.review-results');
   const nodes = new Map();
   let layout;
   let selected;
+  let detailsOpen;
   let zoom = 1;
   let fit = false;
 
@@ -22,9 +25,15 @@ function initializeWorkflowReview() {
     const name = panel.querySelector('h3').textContent;
     const node = {id, lane, roleLabel, tone, after, name, panel, links: new Map()};
     nodes.set(id, node);
-    const back = panel.querySelector('.review-back');
-    back.hidden = false;
-    back.addEventListener('click', () => node.links.get(layout).focus());
+    if (floatingDetails) {
+      const close = panel.querySelector('.review-details-close');
+      close.hidden = false;
+      close.addEventListener('click', () => closeDetails());
+    } else {
+      const back = panel.querySelector('.review-back');
+      back.hidden = false;
+      back.addEventListener('click', () => node.links.get(layout).focus());
+    }
   }
   if (!nodes.size) return;
   for (const link of root.querySelectorAll('a[data-node]')) {
@@ -33,7 +42,7 @@ function initializeWorkflowReview() {
     link.addEventListener('click', event => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      select(node, true);
+      select(node, {updateHash: true, center: !floatingDetails});
     });
   }
   const steps = [...nodes.values()];
@@ -42,7 +51,7 @@ function initializeWorkflowReview() {
   if (summary) {
     const completed = steps.filter(node => ['completed', 'skipped'].includes(node.tone)).length;
     find('[data-count="done"]').textContent = completed + '/' + steps.length;
-    for (const tone of ['ready', 'blocked']) {
+    for (const tone of ['ready', 'waiting', 'blocked']) {
       find('[data-count="' + tone + '"]').textContent = steps.filter(node => node.tone === tone).length;
     }
     const progress = find('progress');
@@ -69,11 +78,16 @@ function initializeWorkflowReview() {
   }
 
   function highlight() {
+    if (floatingDetails) details.hidden = !detailsOpen;
     for (const node of steps) {
       const link = node.links.get(layout);
       link.setAttribute('aria-current', String(node === selected));
       link.classList.toggle('review-neighbor', selected.after.includes(node.id) || node.after.includes(selected.id));
-      node.panel.hidden = node !== selected;
+      const expanded = detailsOpen && node === selected;
+      node.panel.hidden = !expanded;
+      if (floatingDetails) {
+        for (const trigger of node.links.values()) trigger.setAttribute('aria-expanded', String(expanded));
+      }
     }
     for (const edge of canvas.querySelectorAll('path[data-from]')) {
       edge.classList.toggle('review-direct', edge.dataset.from === selected.id || edge.dataset.to === selected.id);
@@ -86,14 +100,35 @@ function initializeWorkflowReview() {
     scroll.scrollTop = (button.offsetTop + button.offsetHeight / 2) * zoom - scroll.clientHeight / 2;
   }
 
-  function select(node, focusPanel = false) {
+  function select(node, {updateHash = false, center = true} = {}) {
+    const focusPreviousPanel = floatingDetails && node !== selected && selected.panel.contains(document.activeElement);
     selected = node;
+    detailsOpen = true;
     highlight();
-    reveal();
-    if (focusPanel) {
-      history.replaceState(history.state, '', '#' + node.panel.id);
-      node.panel.querySelector('h3').focus();
+    if (center) reveal();
+    if (updateHash) history.replaceState(history.state, '', '#' + node.panel.id);
+    if (focusPreviousPanel) node.links.get(layout).focus({preventScroll: true});
+    if (!floatingDetails && updateHash) node.panel.querySelector('h3').focus();
+  }
+
+  function closeDetails({clearHash = true} = {}) {
+    const restoreFocus = details.contains(document.activeElement);
+    detailsOpen = false;
+    highlight();
+    if (clearHash && fromHash()) {
+      history.replaceState(history.state, '', location.pathname + location.search);
     }
+    if (restoreFocus) selected.links.get(layout).focus({preventScroll: true});
+  }
+
+  if (floatingDetails) {
+    find('.review-canvas-area').append(details);
+    root.addEventListener('keydown', event => {
+      if (event.defaultPrevented || event.key !== 'Escape' || !detailsOpen) return;
+      if (!details.contains(event.target) && !event.target.closest('.review-node')) return;
+      event.preventDefault();
+      closeDetails();
+    });
   }
 
   for (const radio of root.querySelectorAll('[name="review-layout"]')) {
@@ -109,14 +144,15 @@ function initializeWorkflowReview() {
   }
   function selectFromHash() {
     const node = fromHash();
-    if (node) select(node, true);
+    if (node) select(node, {updateHash: !floatingDetails});
+    else if (floatingDetails && detailsOpen) closeDetails({clearHash: false});
   }
   window.addEventListener('hashchange', selectFromHash);
   for (const link of root.querySelectorAll('.workflow-refusal-link')) {
     link.addEventListener('click', event => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      select(nodes.get(link.hash.slice('#review-'.length)), true);
+      select(nodes.get(link.hash.slice('#review-'.length)), {updateHash: true});
     });
   }
 
@@ -136,7 +172,11 @@ function initializeWorkflowReview() {
       const result = document.createElement('button');
       result.type = 'button';
       result.textContent = node.name + ' · ' + node.lane;
-      result.addEventListener('click', () => { clearSearch(); select(node, true); });
+      result.addEventListener('click', () => {
+        if (floatingDetails && results.contains(document.activeElement)) search.focus({preventScroll: true});
+        clearSearch();
+        select(node, {updateHash: true});
+      });
       results.append(result);
     }
     if (!results.childElementCount) results.textContent = 'Aucune étape trouvée.';
@@ -169,8 +209,10 @@ function initializeWorkflowReview() {
     fullscreen.focus();
   });
 
-  selected = fromHash() || steps.find(node => node.panel.querySelector('form'))
+  const linkedNode = fromHash();
+  selected = linkedNode || steps.find(node => node.panel.querySelector('form'))
     || steps.find(node => node.tone === 'ready' || node.tone === 'blocked') || steps[0];
+  detailsOpen = !floatingDetails || Boolean(linkedNode);
   root.classList.add('review-enhanced');
   showLayout();
   const observer = new ResizeObserver(() => { if (fit) applyZoom(); });

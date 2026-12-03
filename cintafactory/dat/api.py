@@ -148,6 +148,9 @@ class ApplicationViewSet(viewsets.ModelViewSet):
     def get_queryset(self) -> QuerySet:
         return Application.objects.select_related("business_direction").all()
 
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
 
 class DATViewSet(viewsets.ModelViewSet):
     serializer_class = DATSerializer

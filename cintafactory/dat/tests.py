@@ -26,6 +26,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from cintafactory.logging.logging_utils import bind_request_context, clear_request_context
+from cintafactory.select_options import MAX_REMOTE_SELECT_RESULTS
 
 from diagrams.models import DrawIODiagram
 from users.models import BusinessDirection, BusinessGroup, Role, TechnicalDirection
@@ -71,6 +72,7 @@ from .permissions import (
     user_is_responsible_for_section,
 )
 from .drawio_parser import (
+    FLUX_COLUMNS,
     _clean_model_xml,
     _inflate_drawio_payload,
     dedupe_architecture_rows,
@@ -265,25 +267,65 @@ class ApplicationOptionsViewTest(TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertIn("options", payload)
+        self.assertIn("has_more", payload)
+        self.assertEqual(payload["max_results"], MAX_REMOTE_SELECT_RESULTS)
         labels = [option["label"] for option in payload["options"]]
         self.assertEqual(labels, sorted(labels))
 
-    def test_refresh_returns_new_applications_without_cache(self):
+    def test_search_matches_application_code_and_name(self):
         self.client.force_login(self.staff)
-        first_response = self.client.get(self.url)
+
+        one_character_response = self.client.get(self.url, {"q": "a"})
+        self.assertEqual(one_character_response.status_code, 200)
+        self.assertEqual(
+            [option["label"] for option in one_character_response.json()["options"]],
+            ["App One (app-1)", "App Two (app-2)"],
+        )
+
+        code_response = self.client.get(self.url, {"q": "APP-1"})
+        self.assertEqual(code_response.status_code, 200)
+        self.assertEqual(
+            [option["label"] for option in code_response.json()["options"]],
+            ["App One (app-1)"],
+        )
+
+        name_response = self.client.get(self.url, {"q": "two"})
+        self.assertEqual(name_response.status_code, 200)
+        self.assertEqual(
+            [option["label"] for option in name_response.json()["options"]],
+            ["App Two (app-2)"],
+        )
+
+    def test_options_are_bounded_and_report_more_results(self):
+        direction = get_default_business_direction()
+        for index in range(MAX_REMOTE_SELECT_RESULTS + 1):
+            Application.objects.create(
+                code=f"limited-{index:02d}",
+                name=f"Limited application {index:02d}",
+                business_direction=direction,
+            )
+
+        self.client.force_login(self.staff)
+        response = self.client.get(self.url, {"q": "limited-"})
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(len(payload["options"]), MAX_REMOTE_SELECT_RESULTS)
+        self.assertTrue(payload["has_more"])
+
+    def test_search_results_stay_current_without_cache(self):
+        self.client.force_login(self.staff)
+        first_response = self.client.get(self.url, {"q": "new-application"})
         self.assertEqual(first_response.status_code, 200)
         self.assertIn("no-store", first_response["Cache-Control"])
-        self.assertNotIn(
-            "New application (new-application)",
-            [option["label"] for option in first_response.json()["options"]],
-        )
+        self.assertEqual(first_response.json()["options"], [])
 
         application = Application.objects.create(
             code="new-application",
             name="New application",
             business_direction=get_default_business_direction(),
         )
-        refreshed_response = self.client.get(self.url)
+        refreshed_response = self.client.get(self.url, {"q": "new-application"})
 
         self.assertEqual(refreshed_response.status_code, 200)
         self.assertIn("no-store", refreshed_response["Cache-Control"])
@@ -292,14 +334,16 @@ class ApplicationOptionsViewTest(TestCase):
             refreshed_response.json()["options"],
         )
 
-    def test_skips_applications_without_direction(self):
-        Application.objects.create(code="app-3", name="Sans direction", business_direction=None)
+    def test_includes_applications_without_direction(self):
+        application = Application.objects.create(code="app-3", name="Sans direction", business_direction=None)
         self.client.force_login(self.staff)
-        response = self.client.get(self.url)
+        response = self.client.get(self.url, {"q": "app-3"})
         self.assertEqual(response.status_code, 200)
         payload = response.json()
-        option_labels = [option["label"] for option in payload["options"]]
-        self.assertNotIn("Sans direction (app-3)", option_labels)
+        self.assertEqual(
+            payload["options"],
+            [{"value": str(application.pk), "label": "Sans direction (app-3)"}],
+        )
 
 
 class MyApplicationOptionsViewTest(TestCase):
@@ -370,6 +414,42 @@ class MyApplicationOptionsViewTest(TestCase):
 
         self.assertEqual(len(visible_response.json()["options"]), 1)
         self.assertEqual(hidden_response.json()["options"], [])
+
+    def test_my_applications_search_matches_partial_code_or_name(self):
+        self.client.force_login(self.owner)
+        url = reverse("dat:my_applications")
+
+        for query in ("  BLE-34  ", "cATion 34"):
+            with self.subTest(query=query):
+                response = self.client.get(url, {"q": query})
+
+                self.assertEqual(response.status_code, 200)
+                self.assertQuerySetEqual(response.context["object_list"], [self.applications[34]])
+                self.assertEqual(response.context["total_applications"], 1)
+                self.assertContains(response, f'value="{query}"')
+
+    def test_my_applications_search_excludes_hidden_matches(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(reverse("dat:my_applications"), {"q": self.hidden_application.code})
+
+        self.assertQuerySetEqual(response.context["object_list"], [])
+        self.assertEqual(response.context["total_applications"], 0)
+        self.assertContains(response, "Aucune application trouvée.")
+
+    def test_my_applications_search_leaves_list_unfiltered_for_empty_or_short_query(self):
+        self.client.force_login(self.owner)
+        url = reverse("dat:my_applications")
+
+        for query, too_short in [("", False), ("  ", False), ("  vI  ", True)]:
+            with self.subTest(query=query):
+                response = self.client.get(url, {"q": query})
+
+                self.assertQuerySetEqual(response.context["object_list"], self.applications)
+                self.assertEqual(response.context["total_applications"], len(self.applications))
+                if too_short:
+                    self.assertContains(response, "La recherche nécessite au moins 3 caractères.")
+                else:
+                    self.assertNotContains(response, "La recherche nécessite au moins 3 caractères.")
 
     def test_my_dat_application_filter_accepts_uuid(self):
         selected_application = self.applications[34]
@@ -547,6 +627,23 @@ class SearchPageViewTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.context["search_results"])
         self.assertTrue(all(item["type"] == "application" for item in response.context["search_results"]))
+
+    def test_advanced_application_filter_uses_shared_application_picker(self):
+        self.client.force_login(self.staff)
+        response = self.client.get(
+            self.url,
+            {"application": self.application.pk, "applications": "0", "dats": "1"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-application-picker="true"')
+        self.assertContains(response, "Rechercher une application (code ou nom)")
+        self.assertContains(response, 'js/application_picker.js')
+        self.assertContains(response, self.application.name_with_code())
+        self.assertEqual(
+            response.context["filter_form"].fields["application"].queryset.count(),
+            1,
+        )
 
     def test_requires_at_least_one_filter(self):
         self.client.force_login(self.staff)
@@ -761,6 +858,12 @@ class FrenchMaterialCrudMessagesTest(SimpleTestCase):
                 with mock.patch("cintafactory.french_messages.messages.success") as add_success:
                     view.message_user()
                 add_success.assert_called_once_with(request, expected_message)
+
+    def test_dat_and_application_crud_use_french_material_delete_view(self):
+        from cintafactory.french_messages import FrenchDeleteView
+
+        self.assertIs(dat_views.DATViewSet.delete_view_class, FrenchDeleteView)
+        self.assertIs(dat_views.ApplicationViewSet.delete_view_class, FrenchDeleteView)
 
 
 class ApplicationManagementPaginationTest(TestCase):
@@ -1226,6 +1329,10 @@ class DatParticipantAssignmentFormTest(TestCase):
         url = "/dat/manage/dats/crud/add/"
         form_page = self.client.get(url)
         self.assertContains(form_page, "Laissez vide pour attribuer la prochaine version")
+        self.assertContains(form_page, 'data-remote-select-lazy="true"')
+        self.assertContains(form_page, "Rechercher une application (code ou nom)")
+        self.assertContains(form_page, "Créer une application")
+        self.assertNotContains(form_page, "Actualiser la liste")
         html = form_page.content.decode()
         self.assertLess(html.index('id="id_application"'), html.index('id="id_reference"'))
         response = self.client.post(url, self._build_form_data(reference=""))
@@ -1237,6 +1344,38 @@ class DatParticipantAssignmentFormTest(TestCase):
         self.assertIn("reference", edit.errors)
         dat.refresh_from_db()
         self.assertEqual(dat.reference, "001")
+
+    def test_application_picker_uses_bounded_lazy_search_and_keeps_validation_queryset(self):
+        form = DATForm(user=self.porteur)
+        field = form.fields["application"]
+
+        self.assertEqual(field.queryset.count(), Application.objects.count())
+        self.assertEqual(
+            field.widget.attrs["data-remote-select-url"],
+            reverse("dat:application_options"),
+        )
+        self.assertEqual(field.widget.attrs["data-remote-select-limit"], str(MAX_REMOTE_SELECT_RESULTS))
+        self.assertEqual(field.widget.attrs["data-remote-select-lazy"], "true")
+        self.assertEqual([value for value, _label in field.choices if value], [])
+
+        bound_form = DATForm(data=self._build_form_data(), user=self.porteur)
+        self.assertTrue(bound_form.is_valid(), bound_form.errors)
+        self.assertEqual(
+            [str(value) for value, _label in bound_form.fields["application"].choices if value],
+            [str(self.application.pk)],
+        )
+
+        dat = DAT.objects.create(
+            reference="DAT-FORM-EDIT",
+            title="Edit form DAT",
+            application=self.application,
+            owner=self.porteur,
+        )
+        edit_form = DATForm(instance=dat, user=self.porteur)
+        self.assertEqual(
+            [str(value) for value, _label in edit_form.fields["application"].choices if value],
+            [str(self.application.pk)],
+        )
 
     def test_creation_redirects_and_displays_one_success_notification(self):
         self.client.force_login(self.porteur)
@@ -2285,6 +2424,23 @@ class DatSectionIntegrationTest(TestCase):
 
 
 class CreateSchemaDiagramViewTest(TestCase):
+    MULTIFLUX_XML = """
+        <mxGraphModel><root>
+            <object id="src" objectType="brique" labelBrique="API"/>
+            <object id="dst" objectType="brique" labelBrique="Proxy"/>
+            <object id="flow" objectType="flux" idflux="FG02" protocole="multi">
+                <mxCell edge="1" source="src" target="dst"/>
+            </object>
+            <object id="legend" objectType="cartoucheMultiFlux" label="FG01..FG04"/>
+            <object id="http" objectType="flux" idflux="1" protocole="HTTP" port="80">
+                <mxCell edge="1" parent="legend"/>
+            </object>
+            <object id="https" objectType="flux" idflux="2" protocole="HTTPS" port="443">
+                <mxCell edge="1" parent="legend"/>
+            </object>
+        </root></mxGraphModel>
+    """
+
     def setUp(self) -> None:
         self.user = get_user_model().objects.create_user(
             username="diagram-staff",
@@ -2554,8 +2710,62 @@ class CreateSchemaDiagramViewTest(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["parsed"], {"flux": 1, "briques": 1})
-        parse_architecture.assert_called_once_with("<diagram />")
+        parse_architecture.assert_called_once_with("<diagram />", deduplicate=False)
         self.assertEqual(update_part.call_count, 2)
+
+    def test_generation_persists_both_multiflux_ports_and_is_idempotent(self):
+        architecture = self.dat.sections.get(metadata__slug="architecture")
+        schemas = architecture.sub_sections.get(slug="schemas").parts.get(key="schemas")
+        flux_part = architecture.sub_sections.get(slug="flux").parts.get(key="flux")
+        legend = DrawIODiagram.objects.create(title="Avec légende", dat=self.dat, owner=self.user)
+        other = DrawIODiagram.objects.create(title="Autre fichier", dat=self.dat, owner=self.user)
+        schemas.update_value([
+            {"nom_schema": diagram.title, "schema_systeme": "drawio", "diagramme_id": str(diagram.pk)}
+            for diagram in (legend, other)
+        ])
+        xml_by_id = {
+            legend.pk: self.MULTIFLUX_XML,
+            other.pk: '<mxGraphModel><root><object objectType="flux" idflux="FG03" protocole="multi"/></root></mxGraphModel>',
+        }
+        self.client.force_login(self.user)
+        with mock.patch.object(DrawIODiagram, "read_xml", autospec=True, side_effect=lambda obj: xml_by_id[obj.pk]):
+            response = self.client.post(self.parse_url, data="{}", content_type="application/json")
+            repeat = self.client.post(self.parse_url, data="{}", content_type="application/json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["parsed"], {"flux": 2, "briques": 2})
+        self.assertTrue(response.json()["updated"]["flux"])
+        rows = DATPart.objects.get(pk=flux_part.pk).value
+        self.assertEqual(
+            [(row["flux_id"], row["source"], row["cible"], row["protocole"], row["port"]) for row in rows],
+            [("FG02", "API", "Proxy", "HTTP", "80"), ("FG02", "API", "Proxy", "HTTPS", "443")],
+        )
+        for row in rows:
+            self.assertCountEqual(row, FLUX_COLUMNS)
+        self.assertEqual(repeat.status_code, 200)
+        self.assertEqual(repeat.json()["parsed"], response.json()["parsed"])
+        self.assertEqual(repeat.json()["updated"], {"flux": False, "briques": False})
+
+    def test_multiflux_limit_preserves_existing_table(self):
+        architecture = self.dat.sections.get(metadata__slug="architecture")
+        flux_part = architecture.sub_sections.get(slug="flux").parts.get(key="flux")
+        existing = [{"flux_id": "F1", "port": "22"}]
+        flux_part.update_value(existing)
+        diagram = SimpleNamespace(read_xml=mock.Mock(return_value=self.MULTIFLUX_XML))
+        self.client.force_login(self.user)
+        with (
+            mock.patch.object(dat_views, "get_dat_diagram", return_value=diagram),
+            mock.patch("dat.drawio_parser.MAX_MULTIFLUX_ROWS", 1),
+        ):
+            response = self.client.post(
+                self.parse_url,
+                data=json.dumps({"diagram_ids": [str(uuid.uuid4())]}),
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(response.json()["error"], "graph_too_large")
+        self.assertEqual(DATPart.objects.get(pk=flux_part.pk).value, existing)
 
 
 class DatPdfExportNotificationTest(TestCase):
@@ -3028,6 +3238,113 @@ class DrawioParserTests(SimpleTestCase):
         self.assertEqual(fluxes[0]["cible"], "Service B")
         self.assertEqual(fluxes[0]["chiffrement"], "oui")
         self.assertEqual(fluxes[0]["authentification"], "oui")
+
+    def test_multiflux_expands_overlapping_cartouches_with_port_metadata(self):
+        xml = """
+        <mxGraphModel><root>
+            <object id="source" objectType="brique" labelBrique="Client"/>
+            <object id="target" objectType="brique" idBrique="B2"/>
+            <object objectType="flux" idflux="FG02" protocole=" MuLtI " mecanismeAuth="certificat">
+                <mxCell source="source" target="target"/>
+            </object>
+            <object id="range" objectType="cartoucheMultiFlux" label=" fg01 .. FG04 "/>
+            <object id="single" objectType="cartoucheMultiFlux" label="FG02"/>
+            <object objectType="flux" idflux="1" protocole="HTTP" port="80" mecanismeAuth="Whitelist IP">
+                <mxCell parent="range" source="target" target="source"/>
+            </object>
+            <object objectType="flux" idflux="2" protocole="HTTPS" port="443"><mxCell parent="range"/></object>
+            <object objectType="flux" idflux="3" protocole="http" port="80"><mxCell parent="single"/></object>
+            <object objectType="flux" idflux="4" protocole="TCP" port="3306"><mxCell parent="single"/></object>
+            <object objectType="flux" idflux="FG01" protocole="multi"/>
+            <object objectType="flux" idflux="FG04" protocole="multi"/>
+            <object objectType="flux" idflux="FG4" protocole="multi"/>
+            <object objectType="flux" idflux="FG05" protocole="multi"/>
+            <object objectType="flux" idflux="FG02" protocole="UDP" port="53"/>
+        </root></mxGraphModel>
+        """
+        _, rows = parse_architecture_diagram(xml)
+        self.assertEqual(
+            [(row["flux_id"], row["protocole"], row["port"]) for row in rows],
+            [
+                ("FG02", "HTTP", "80"), ("FG02", "HTTPS", "443"), ("FG02", "TCP", "3306"),
+                ("FG01", "HTTP", "80"), ("FG01", "HTTPS", "443"),
+                ("FG04", "HTTP", "80"), ("FG04", "HTTPS", "443"), ("FG02", "UDP", "53"),
+            ],
+        )
+        self.assertEqual([(row["source"], row["cible"]) for row in rows[:3]], [("Client", "B2")] * 3)
+        self.assertEqual([row["chiffrement"] for row in rows[:3]], ["non", "oui", ""])
+        self.assertEqual([row["authentification"] for row in rows[:3]], ["oui", "oui", "oui"])
+        self.assertEqual(rows[3]["authentification"], "")
+
+    def test_multiflux_tag_shares_ports_across_pages_and_keeps_distinct_routes(self):
+        xml = """
+        <mxfile>
+            <diagram name="Architecture"><mxGraphModel><root>
+                <object id="src" objectType="brique" labelBrique="API"/>
+                <object id="dst" objectType="brique" labelBrique="Proxy"/>
+                <object objectType="flux" idflux="FG01" protocole=" #Proxy " source="src" target="dst"/>
+                <object objectType="flux" idflux="FG01" protocole="#proxy" source="dst" target="src"/>
+                <object objectType="flux" idflux="FG02" protocole="#proxy" source="src" target="dst"
+                    mecanismeAuth="certificat"/>
+                <object objectType="flux" idflux="#proxy" protocole="multi"/>
+                <object objectType="flux" idflux="FG03" protocole="#proxy-other"/>
+                <object objectType="flux" idflux="FG04" protocole="#empty"/>
+                <object objectType="flux" idflux="FG05" protocole="#"/>
+                <object objectType="flux" idflux="F-local" protocole="TCP" port="22"><mxCell parent="legend"/></object>
+            </root></mxGraphModel></diagram>
+            <diagram name="Légende"><mxGraphModel><root>
+                <object id="src" labelBrique="Autre page"/>
+                <object id="legend" objectType="cartoucheMultiFlux" label="#proxy"/>
+                <object objectType="flux" protocole="HTTPS" port="443" mecanismeAuth="certificat">
+                    <mxCell parent="legend"/>
+                </object>
+                <object objectType="flux" protocole="HTTP" port="80" mecanismeAuth="Whitelist IP">
+                    <mxCell parent="legend"/>
+                </object>
+                <object id="empty" objectType="cartoucheMultiFlux" label="#empty"/>
+                <object objectType="flux" protocole="HTTPS" port=" "><mxCell parent="empty"/></object>
+                <object objectType="flux" protocole="multi" port="80"><mxCell parent="empty"/></object>
+            </root></mxGraphModel></diagram>
+        </mxfile>
+        """
+        _, rows = parse_architecture_diagram(xml)
+        self.assertEqual(
+            [(row["flux_id"], row["source"], row["cible"], row["port"], row["authentification"]) for row in rows],
+            [
+                ("FG01", "API", "Proxy", "443", "oui"), ("FG01", "API", "Proxy", "80", ""),
+                ("FG01", "Proxy", "API", "443", "oui"), ("FG01", "Proxy", "API", "80", ""),
+                ("FG02", "API", "Proxy", "443", "oui"), ("FG02", "API", "Proxy", "80", ""),
+                ("F-local", "", "", "22", ""),
+            ],
+        )
+
+    def test_multiflux_range_matches_existing_ids_across_digit_widths(self):
+        xml = f"""
+        <mxGraphModel><root>
+            <object id="range" objectType="cartoucheMultiFlux" label="FG09..FG{'9' * 4500}"/>
+            <object objectType="flux" protocole="TCP" port="22"><mxCell parent="range"/></object>
+            <object id="invalid" objectType="cartoucheMultiFlux" label="FG08..ZZ40"/>
+            <object objectType="flux" protocole="TCP" port="23"><mxCell parent="invalid"/></object>
+            <object id="descending" objectType="cartoucheMultiFlux" label="FG12..FG08"/>
+            <object objectType="flux" protocole="TCP" port="24"><mxCell parent="descending"/></object>
+            <object objectType="flux" idflux="FG08" protocole="multi"/>
+            <object objectType="flux" idflux="FG09" protocole="multi"/>
+            <object objectType="flux" idflux="FG9" protocole="multi"/>
+            <object objectType="flux" idflux="FG10" protocole="multi"/>
+            <object objectType="flux" idflux="FG010" protocole="multi"/>
+        </root></mxGraphModel>
+        """
+        _, rows = parse_architecture_diagram(xml)
+        self.assertEqual([(row["flux_id"], row["port"]) for row in rows], [("FG09", "22"), ("FG10", "22")])
+
+    def test_architecture_aggregation_preserves_legacy_flow_id_deduplication(self):
+        drawio = '<mxGraphModel><root><object objectType="flux" idflux="F1" protocole="HTTPS"/></root></mxGraphModel>'
+        _, drawio_rows = parse_architecture_diagram(drawio, deduplicate=False)
+        likec4_rows = [{"flux_id": " f1 ", "source": "API", "protocole": "http", "port": "443"}]
+        _, rows = dedupe_architecture_rows([], drawio_rows + likec4_rows)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["flux_id"], rows[0]["source"], rows[0]["protocole"], rows[0]["port"]),
+                         ("F1", "API", "HTTPS", "443"))
 
     def test_dedupe_architecture_rows_merges_values(self):
         briques = [

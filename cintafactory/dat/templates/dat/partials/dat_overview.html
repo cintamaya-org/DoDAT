@@ -4,12 +4,12 @@
   <div class="card cinta-card"><div class="card-content">
     <h2 class="card-title">Approbations du dossier</h2>
     <p>Consultez les étapes ouvertes, les approbateurs attendus et les corrections demandées.</p>
-    <a href="{% url 'workflows:graph_detail' dat.pk %}" class="btn-flat">Voir le circuit d'approbation</a>
+    <a href="{% url 'workflows:graph_detail' dat.pk %}" class="btn-flat u-inline-flex u-items-center">Voir le circuit d'approbation</a>
   </div></div>
   {% endif %}
   <div class="dat-overview-header">
     <div class="dat-overview-header__details">
-      <a href="{% url 'dat:my_list' %}" class="btn-flat waves-effect btn-flat--no-pad-left u-inline-flex u-items-center u-gap-0-5">
+      <a href="{% url 'dat:my_list' %}" class="btn-flat waves-effect btn-flat--no-pad-left u-inline-flex u-items-center u-gap-0-5 dat-overview-back-link">
         <i class="material-icons" aria-hidden="true">arrow_back</i>
         Retour à la liste
       </a>
@@ -20,7 +20,7 @@
       </h5>
     </div>
     <div class="dat-overview-actions">
-      <span class="chip blue lighten-4" title="Statut actuel">{{ dat.get_status_display }}</span>
+      <span class="cinta-status-badge cinta-status-badge--{{ dat.status_tone }}" title="Statut actuel">{{ dat.get_status_display }}</span>
         <a
           href="#dat-history-modal"
           class="btn waves-effect waves-light cinta-btn-primary dat-modal-trigger"

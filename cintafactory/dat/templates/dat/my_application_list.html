@@ -1,16 +1,37 @@
 {% extends current_module.base_template %}
+{% load static %}
 {% block title %}Mes applications{% endblock %}
 {% block page_title %}Mes applications{% endblock %}
+
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'js/dat_list.js' %}" defer></script>
+  <script src="{% static 'js/dat_detail_toggle.js' %}" defer></script>
+{% endblock %}
 
 {% block content %}
   <div class="card cinta-card">
     <div class="card-content">
       <div class="page-header">
         <div>
-          <h5 class="page-header__title">Mes Applications</h5>
           <p class="page-header__subtitle">{{ total_applications }} élément{{ total_applications|pluralize:"s" }}</p>
         </div>
+        {% if can_create_application %}
+          <div class="u-flex u-gap-0-75 u-flex-wrap">
+            <a href="/dat/manage/applications/crud/add/" class="btn waves-effect waves-light cinta-btn-primary">
+              <i class="material-icons left" aria-hidden="true">add</i>Créer une application
+            </a>
+          </div>
+        {% endif %}
       </div>
+
+      <form method="get" action="{% url 'dat:my_applications' %}" class="dat-list__filters dat-list__filters--single u-mt-1 u-gap-0-5">
+        {% include "dat/partials/list_search_field.html" with input_id="my-application-search" label="Application" placeholder="Code ou nom" search_query=search_query only %}
+        <button type="submit" class="btn waves-effect waves-light cinta-btn-primary">Rechercher</button>
+      </form>
+      {% if search_too_short %}
+        <p class="dat-list__error">La recherche nécessite au moins 3 caractères.</p>
+      {% endif %}
 
       <div class="u-mt-1-5 u-overflow-x-auto">
         <table class="highlight responsive-table">
@@ -19,7 +40,6 @@
               <th>Code</th>
               <th>Nom</th>
               <th>Direction métier</th>
-              <th>Description</th>
               <th>Créé le</th>
               <th>Mis à jour le</th>
               <th></th>
@@ -33,17 +53,82 @@
                 </td>
                 <td>{{ app.name }}</td>
                 <td>{{ app.business_direction|default:"—" }}</td>
-                <td>{{ app.description|default:"—" }}</td>
                 <td>{{ app.created_at|date:"d/m/Y" }} à {{ app.created_at|time:"H\\hi" }}</td>
                 <td>{{ app.updated_at|date:"d/m/Y" }} à {{ app.updated_at|time:"H\\hi" }}</td>
                 <td class="u-nowrap">
-                  <a href="/dat/manage/applications/crud/{{ app.pk }}/detail/" class="btn-flat waves-effect">Voir</a>
-                  <a href="{% url 'dat:my_list' %}?application={{ app.pk }}" class="btn-flat waves-effect">Mes DAT</a>
+                  <a href="{% url 'dat:my_list' %}?application={{ app.pk }}" class="btn-flat waves-effect dat-list__modify-button">Mes DAT</a>
+                  <button
+                    type="button"
+                    class="btn-flat waves-effect dat-list__detail-toggle"
+                    aria-expanded="false"
+                    aria-controls="application-details-{{ app.pk }}"
+                    aria-label="Afficher les détails de l’application {{ app.name }}"
+                    data-label-collapsed="Afficher les détails de l’application {{ app.name }}"
+                    data-label-expanded="Masquer les détails de l’application {{ app.name }}"
+                    data-dat-detail-toggle
+                    data-detail-target="application-details-{{ app.pk }}"
+                  >
+                    Détails <i class="material-icons" aria-hidden="true">expand_more</i>
+                  </button>
+                </td>
+              </tr>
+              <tr id="application-details-{{ app.pk }}" class="dat-list__details-row" aria-hidden="true" hidden>
+                <td colspan="6">
+                  <div class="dat-list__detail-panel">
+                    <div class="dat-list__detail-inner">
+                      <div class="dat-list__details-grid">
+                        <section class="dat-list__detail-section" aria-label="Détails de l’application {{ app.name }}">
+                          <dl class="dat-list__detail-list">
+                            <div>
+                              <dt>Nombre de DAT accessibles</dt>
+                              <dd>{{ app.dat_count|default:"0" }}</dd>
+                            </div>
+                            <div>
+                              <dt>Dernière référence DAT</dt>
+                              <dd>{{ app.last_dat_reference|default:"Non definis" }}</dd>
+                            </div>
+                            <div>
+                              <dt>Date de la dernière version du DAT</dt>
+                              <dd>
+                                {% if app.last_dat_created_at %}
+                                  {{ app.last_dat_created_at|date:"d/m/Y" }} à {{ app.last_dat_created_at|time:"H\\hi" }}
+                                {% else %}
+                                  Non definis
+                                {% endif %}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt>Statut de cette version</dt>
+                              <dd>
+                                {% if app.last_dat_status == "valider" %}
+                                  <span class="cinta-status-badge cinta-status-badge--validated">Validé</span>
+                                {% elif app.last_dat_status == "refuse" %}
+                                  <span class="cinta-status-badge cinta-status-badge--refused">Refusé</span>
+                                {% elif app.last_dat_status %}
+                                  <span class="cinta-status-badge cinta-status-badge--in-progress">En cours</span>
+                                {% else %}
+                                  Non definis
+                                {% endif %}
+                              </dd>
+                            </div>
+                          </dl>
+                        </section>
+                        <section class="dat-list__detail-section" aria-label="Description de l’application {{ app.name }}">
+                          <dl class="dat-list__detail-list">
+                            <div class="dat-list__detail-description">
+                              <dt>Description</dt>
+                              <dd>{{ app.description|default:"Non definis" }}</dd>
+                            </div>
+                          </dl>
+                        </section>
+                      </div>
+                    </div>
+                  </div>
                 </td>
               </tr>
             {% empty %}
               <tr>
-                <td colspan="7">Aucune application associée.</td>
+                <td colspan="6">{% if has_search %}Aucune application trouvée.{% else %}Aucune application associée.{% endif %}</td>
               </tr>
             {% endfor %}
           </tbody>

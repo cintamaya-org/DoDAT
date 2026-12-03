@@ -14,6 +14,9 @@
   }
 
   function initRemoteSelect(select) {
+    if (select.dataset.applicationPicker === "true" || select.dataset.customPicker === "true") {
+      return;
+    }
     // Turbolinks snapshots clone DOM attributes, not element event listeners.
     // A node property lets restored clones bind again without duplicating controls.
     if (select.__cintaRemoteSelectInitialized) {
@@ -26,6 +29,7 @@
     if (!endpoint) {
       return;
     }
+    var lazySearch = select.dataset.remoteSelectLazy === "true";
     var configuredLimit = Number.parseInt(select.dataset.remoteSelectLimit || "", 10);
     var maxResults = Number.isFinite(configuredLimit) && configuredLimit > 0
       ? Math.min(configuredLimit, DEFAULT_MAX_RESULTS)
@@ -89,6 +93,7 @@
       select.add(new Option(emptyLabel, ""));
 
       var insertedValues = new Set();
+      var visibleResultCount = 0;
       if (selectedValue) {
         select.add(new Option(selectedLabel || selectedValue, selectedValue, true, true));
         insertedValues.add(selectedValue);
@@ -98,21 +103,50 @@
           return;
         }
         var value = String(item.value !== undefined ? item.value : item.id || "");
-        if (!value || insertedValues.has(value)) {
+        if (!value) {
+          return;
+        }
+        if (insertedValues.has(value)) {
+          if (value === selectedValue) {
+            visibleResultCount += 1;
+          }
           return;
         }
         var label = String(item.label !== undefined ? item.label : item.name || value);
         select.add(new Option(label, value));
         insertedValues.add(value);
+        visibleResultCount += 1;
       });
       select.value = selectedValue || "";
-      status.textContent = insertedValues.size + " résultat" + (insertedValues.size > 1 ? "s" : "")
-        + (hasMore ? " — affinez la recherche" : "");
+      status.textContent = visibleResultCount
+        ? visibleResultCount + " résultat" + (visibleResultCount > 1 ? "s" : "")
+          + (hasMore ? " — affinez la recherche" : "")
+        : "Aucun résultat trouvé.";
       status.setAttribute("aria-busy", "false");
       select.dispatchEvent(new Event("remote-options-loaded", { bubbles: true }));
     }
 
+    function showSearchPrompt() {
+      var selectedValue = select.value;
+      var selectedOption = Array.from(select.options).find(function (option) {
+        return option.value === selectedValue;
+      });
+      var selectedLabel = selectedOption ? selectedOption.text : "";
+      select.replaceChildren();
+      select.add(new Option(emptyLabel, ""));
+      if (selectedValue) {
+        select.add(new Option(selectedLabel || selectedValue, selectedValue, true, true));
+      }
+      select.value = selectedValue || "";
+      status.textContent = "Saisissez au moins un caractère pour rechercher.";
+      status.setAttribute("aria-busy", "false");
+    }
+
     function fetchOptions() {
+      if (lazySearch && !(search.value || "").trim()) {
+        showSearchPrompt();
+        return;
+      }
       clearLoadingTimer();
       if (abortController) {
         abortController.abort();
@@ -169,11 +203,19 @@
         abortController.abort();
         abortController = null;
       }
+      if (lazySearch && !(search.value || "").trim()) {
+        showSearchPrompt();
+        return;
+      }
       status.textContent = "Recherche en cours...";
       status.setAttribute("aria-busy", "true");
       debouncedFetch();
     });
-    fetchOptions();
+    if (lazySearch) {
+      showSearchPrompt();
+    } else {
+      fetchOptions();
+    }
   }
 
   function initRemoteSelects() {

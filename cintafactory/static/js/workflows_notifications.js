@@ -3,53 +3,39 @@
 
   const DETAIL_HEIGHT_LIMIT = 280;
 
+  function updateDetailDisclosure(content, expanded) {
+    const container = content.closest(".wf-notification__details");
+    const bottomButton = container.querySelector("[data-notification-expand]");
+    const topButton = container.querySelector("[data-notification-collapse-top]");
+    const panels = content.querySelectorAll("[data-notification-before-after]");
+    panels.forEach((panel) => {
+      panel.hidden = !expanded;
+    });
+
+    const collapsible = panels.length > 0 || content.scrollHeight > DETAIL_HEIGHT_LIMIT;
+    content.classList.toggle("is-expanded", expanded);
+    content.classList.toggle("is-collapsed", !expanded && collapsible);
+    topButton.hidden = !expanded;
+    topButton.setAttribute("aria-expanded", String(expanded));
+    bottomButton.hidden = !expanded && !collapsible;
+    bottomButton.setAttribute("aria-expanded", String(expanded));
+    bottomButton.textContent = expanded ? "Afficher moins" : "Afficher tout";
+    return bottomButton;
+  }
+
   function refreshDetailDisclosure() {
     document.querySelectorAll("[data-notification-details]").forEach((content) => {
-      const container = content.closest(".wf-notification__details");
-      const button = container && container.querySelector("[data-notification-expand]");
-      if (!button) return;
-
-      const expanded = button.getAttribute("aria-expanded") === "true";
-      content.classList.remove("is-collapsed", "is-expanded");
-      const exceedsLimit = content.scrollHeight > DETAIL_HEIGHT_LIMIT;
-      const hasBeforeAfter = content.querySelector("[data-notification-before-after]") !== null;
-
-      if (expanded) {
-        content.classList.add("is-expanded");
-        content.querySelectorAll("[data-notification-before-after]").forEach((panel) => {
-          panel.hidden = false;
-        });
-        button.hidden = false;
-        button.textContent = "Afficher moins";
-      } else if (exceedsLimit || hasBeforeAfter) {
-        content.classList.add("is-collapsed");
-        content.querySelectorAll("[data-notification-before-after]").forEach((panel) => {
-          panel.hidden = true;
-        });
-        button.hidden = false;
-        button.setAttribute("aria-expanded", "false");
-        button.textContent = "Afficher plus";
-      } else {
-        button.hidden = true;
-        button.setAttribute("aria-expanded", "false");
-        button.textContent = "Afficher plus";
-      }
+      updateDetailDisclosure(content, content.classList.contains("is-expanded"));
     });
   }
 
   document.addEventListener("click", (event) => {
-    const expandButton = event.target.closest("[data-notification-expand]");
-    if (expandButton) {
-      const content = document.getElementById(expandButton.getAttribute("aria-controls"));
+    const detailButton = event.target.closest("[data-notification-expand], [data-notification-collapse-top]");
+    if (detailButton) {
+      const content = document.getElementById(detailButton.getAttribute("aria-controls"));
       if (!content) return;
-      const expanded = expandButton.getAttribute("aria-expanded") === "true";
-      content.classList.toggle("is-expanded", !expanded);
-      content.classList.toggle("is-collapsed", expanded);
-      content.querySelectorAll("[data-notification-before-after]").forEach((panel) => {
-        panel.hidden = expanded;
-      });
-      expandButton.setAttribute("aria-expanded", String(!expanded));
-      expandButton.textContent = expanded ? "Afficher plus" : "Afficher moins";
+      const bottomButton = updateDetailDisclosure(content, !content.classList.contains("is-expanded"));
+      if (detailButton.hidden && !bottomButton.hidden) bottomButton.focus();
       return;
     }
 
@@ -60,10 +46,9 @@
     const opening = rawBlock.hidden;
     rawBlock.hidden = !opening;
     rawButton.setAttribute("aria-expanded", String(opening));
-    rawButton.setAttribute(
-      "aria-label",
-      opening ? "Masquer le JSON brut" : "Afficher le JSON brut",
-    );
+    const label = opening ? "Masquer le JSON brut" : "Afficher le JSON brut";
+    rawButton.setAttribute("aria-label", label);
+    rawButton.title = label;
   });
 
   document.addEventListener("DOMContentLoaded", refreshDetailDisclosure);

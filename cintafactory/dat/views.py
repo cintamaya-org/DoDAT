@@ -22,7 +22,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, Subquery
 from django.db.models.functions import TruncMonth
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.utils import timezone
@@ -45,10 +45,10 @@ from diagrams.likec4_scope import refresh_revision, scope_headers
 from diagrams.models import DrawIODiagram, LikeC4Diagram
 from diagrams.references import iter_diagram_references
 from diagrams.validation import sanitize_diagram_title
-from cintafactory.french_messages import FrenchCreateMessageMixin, FrenchUpdateMessageMixin
+from cintafactory.french_messages import FrenchCreateMessageMixin, FrenchDeleteView, FrenchUpdateMessageMixin
 from cintafactory.url_safety import is_http_url
 from cintafactory.pagination import PaginatedMaterialListMixin, PaginatedModelViewSetMixin
-from cintafactory.select_options import normalize_remote_select_query
+from cintafactory.select_options import MAX_REMOTE_SELECT_RESULTS, normalize_remote_select_query
 
 from .attachments import (
     AttachmentSecurityError,
@@ -63,7 +63,13 @@ from .constants import (
     DAT_REQUIRED_PARTICIPANT_ROLE_LABELS,
     DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS,
 )
-from .drawio_parser import BRIQUE_COLUMNS, FLUX_COLUMNS, dedupe_architecture_rows, parse_architecture_diagram
+from .drawio_parser import (
+    BRIQUE_COLUMNS,
+    FLUX_COLUMNS,
+    MultifluxExpansionLimitExceeded,
+    dedupe_architecture_rows,
+    parse_architecture_diagram,
+)
 from .export_access import (
     ExportAccessConflict,
     ExportAccessPermissionDenied,
@@ -266,16 +272,35 @@ class ApplicationListView(ModuleAwareListView):
         return context
 
 
+def get_list_search_query(request):
+    raw_query = request.GET.get("q", "")
+    query = raw_query.strip()
+    if 0 < len(query) < 3:
+        return raw_query, "", True
+    return raw_query, query, False
+
+
 class MyApplicationListView(ModuleContextMixin, LoginRequiredMixin, ListView):
     model = Application
     template_name = "dat/my_application_list.html"
     context_object_name = "object_list"
 
     def get_queryset(self):
-        user = self.request.user
+        self.raw_search_query, self.search_query, self.search_too_short = get_list_search_query(self.request)
+        visible_dats = filter_dat_queryset_for_user(DAT.objects.all(), self.request.user).order_by()
+        latest_dat = (
+            visible_dats.filter(application_id=OuterRef("pk"))
+            .order_by("-created_at", "-pk")
+        )
         return (
-            visible_application_queryset(user)
+            visible_application_queryset(self.request.user, query=self.search_query)
             .select_related("business_direction")
+            .annotate(
+                dat_count=Count("dats", filter=Q(dats__in=visible_dats), distinct=True),
+                last_dat_reference=Subquery(latest_dat.values("reference")[:1]),
+                last_dat_created_at=Subquery(latest_dat.values("created_at")[:1]),
+                last_dat_status=Subquery(latest_dat.values("status")[:1]),
+            )
             .order_by("name")
         )
 
@@ -287,7 +312,11 @@ class MyApplicationListView(ModuleContextMixin, LoginRequiredMixin, ListView):
             context["object_list"] = object_list
         total_applications = len(object_list) if isinstance(object_list, list) else object_list.count()
         context["total_applications"] = total_applications
+        context["can_create_application"] = user_can_create_dat_entities(self.request.user)
         context["can_manage_applications"] = user_can_manage_dat(self.request.user)
+        context["search_query"] = self.raw_search_query
+        context["search_too_short"] = self.search_too_short
+        context["has_search"] = bool(self.search_query)
         return context
 
 
@@ -1774,6 +1803,7 @@ def render_sub_section_snippet(dat: DAT, user, section_slug: str, sub_section_sl
             "part": part_context,
             "container_section": section_context["section"],
             "dat": dat,
+            "subsection_card": True,
         },
     )
 
@@ -2845,6 +2875,7 @@ def user_can_progress_dat(dat: DAT, user) -> bool:
 
 class BaseSecuredViewSet(LoginRequiredMixin, ModelViewSet):
     list_view_class = ModuleAwareListView
+    delete_view_class = FrenchDeleteView
     def has_view_permission(self, request, obj=None):
         return request.user.is_authenticated
 
@@ -3032,6 +3063,10 @@ class ApplicationCreateView(FrenchCreateMessageMixin, ModuleContextMixin, Create
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
 
+    def form_valid(self, form):
+        form.instance.created_by = self.request.user
+        return super().form_valid(form)
+
 
 class ApplicationUpdateView(FrenchUpdateMessageMixin, ModuleContextMixin, UpdateModelView):
     pass
@@ -3064,13 +3099,19 @@ class ApplicationViewSet(PaginatedModelViewSetMixin, BaseSecuredViewSet):
     )
 
 
-def visible_application_queryset(user):
+def visible_application_queryset(user, *, query=""):
     visible_application_ids = (
         filter_dat_queryset_for_user(DAT.objects.all(), user)
         .order_by()
         .values("application_id")
     )
-    return Application.objects.filter(pk__in=visible_application_ids)
+    visible_applications = Q(pk__in=visible_application_ids)
+    if getattr(user, "is_authenticated", False):
+        visible_applications |= Q(created_by_id=user.pk)
+    applications = Application.objects.filter(visible_applications)
+    if query:
+        applications = applications.filter(Q(code__icontains=query) | Q(name__icontains=query))
+    return applications
 
 
 class DatList(ModuleContextMixin, LoginRequiredMixin, ListView):
@@ -3080,10 +3121,7 @@ class DatList(ModuleContextMixin, LoginRequiredMixin, ListView):
     paginate_by = 10
 
     def get_queryset(self):
-        self.raw_search_query = self.request.GET.get("q", "")
-        cleaned_query = self.raw_search_query.strip()
-        self.search_query = cleaned_query if len(cleaned_query) >= 3 else ""
-        self.search_too_short = bool(cleaned_query and not self.search_query)
+        self.raw_search_query, self.search_query, self.search_too_short = get_list_search_query(self.request)
         self.application_filter = self.request.GET.get("application", "").strip()
         try:
             self.application_filter_id = uuid.UUID(self.application_filter) if self.application_filter else None
@@ -3140,8 +3178,7 @@ class DatList(ModuleContextMixin, LoginRequiredMixin, ListView):
                 .only("pk", "code", "name")
                 .first()
             )
-        context["application_choices"] = [selected_application] if selected_application else []
-        context["application_options_limit"] = MY_APPLICATION_OPTIONS_LIMIT
+        context["selected_application"] = selected_application
         base_params = {}
         if search_query:
             base_params["q"] = search_query
@@ -3381,7 +3418,7 @@ class DatDetail(ModuleContextMixin, LoginRequiredMixin, DetailView):
             )
         context["section_nav"] = section_nav
         context["selected_section_slug"] = selected_slug
-        context["selected_sections"] = (
+        selected_sections = (
             build_section_payload(
                 self.object,
                 self.request.user,
@@ -3392,6 +3429,16 @@ class DatDetail(ModuleContextMixin, LoginRequiredMixin, DetailView):
             if selected_slug and selected_slug != "validation"
             else []
         )
+        context["selected_sections"] = selected_sections
+        context["sub_section_nav"] = [
+            {
+                "slug": part["section_part"].slug,
+                "title": part["section_part"].title,
+            }
+            for container in selected_sections
+            for part in container["parts"]
+        ]
+        context["sub_section_nav_user_id"] = self.request.user.pk
         if selected_slug == "validation":
             from workflows.review_diagram import review_diagram
             context["validation_section_rows"] = build_validation_section_rows(
@@ -3981,13 +4028,9 @@ class DatDashboardView(ModuleContextMixin, DatManagerAccessMixin, TemplateView):
 @require_safe
 def my_application_options(request):
     query = normalize_remote_select_query(request.GET.get("q"))
-    applications = visible_application_queryset(request.user)
-    if query:
-        applications = applications.filter(
-            Q(code__icontains=query) | Q(name__icontains=query)
-        )
     applications = list(
-        applications.order_by("name", "pk")
+        visible_application_queryset(request.user, query=query)
+        .order_by("name", "pk")
         .values("id", "code", "name")[: MY_APPLICATION_OPTIONS_LIMIT + 1]
     )
     has_more = len(applications) > MY_APPLICATION_OPTIONS_LIMIT
@@ -4013,16 +4056,26 @@ def my_application_options(request):
 def application_options(request):
     if not (user_can_manage_dat(request.user) or user_can_create_dat_entities(request.user)):
         raise PermissionDenied
-    applications = (
-        Application.objects.filter(business_direction__isnull=False)
-        .order_by("name", "code")
-        .only("id", "name", "code")
+    query = normalize_remote_select_query(request.GET.get("q"))
+    applications = Application.objects.all()
+    if query:
+        applications = applications.filter(Q(code__icontains=query) | Q(name__icontains=query))
+    applications = list(
+        applications.order_by("name", "code", "pk")
+        .only("id", "name", "code")[: MAX_REMOTE_SELECT_RESULTS + 1]
     )
+    has_more = len(applications) > MAX_REMOTE_SELECT_RESULTS
     options = [
         {"value": application.pk, "label": application.name_with_code()}
-        for application in applications
+        for application in applications[:MAX_REMOTE_SELECT_RESULTS]
     ]
-    return JsonResponse({"options": options})
+    return JsonResponse(
+        {
+            "options": options,
+            "has_more": has_more,
+            "max_results": MAX_REMOTE_SELECT_RESULTS,
+        }
+    )
 
 
 @login_required
@@ -4558,14 +4611,16 @@ def parse_schema_diagram(request, dat_pk: int):
 
     briques_rows: list[dict[str, str]] = []
     flux_rows: list[dict[str, str]] = []
-    if diagrams:
+    try:
         for diagram in diagrams:
             diagram_xml = diagram.read_xml() or ""
-            briques, fluxes = parse_architecture_diagram(diagram_xml)
+            briques, fluxes = parse_architecture_diagram(diagram_xml, deduplicate=False)
             if briques:
                 briques_rows.extend(briques)
             if fluxes:
                 flux_rows.extend(fluxes)
+    except MultifluxExpansionLimitExceeded:
+        return JsonResponse({"ok": False, "error": "graph_too_large"}, status=413)
     if likec4_diagrams:
         for diagram in likec4_diagrams:
             likec4_payload = _fetch_likec4_flow_matrix(diagram)

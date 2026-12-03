@@ -34,6 +34,7 @@ from material.frontend import modules as material_modules
 from account.views import AccountLogoutView
 from cintafactory.admin_config import load_admin_config
 from cintafactory.operations import views_health
+from diagrams.archforge_connector import archforge_proxy
 from users import oauth_views
 
 _admin_cipher = load_admin_config().get("cipher_url", "3b63cbd5-52d0-4af9-9a61-6a79d41a7b09")
@@ -53,6 +54,8 @@ urlpatterns = [
     path("dat/", include(("dat.urls", "dat"), namespace="dat")),
     path("workflows/", include(("workflows.urls", "workflows"), namespace="workflows")),
     path("diagrams/", include(("diagrams.urls", "diagrams"), namespace="diagrams")),
+    path("integrations/archforge/", archforge_proxy, name="archforge_proxy_root"),
+    path("integrations/archforge/<path:path>", archforge_proxy, name="archforge_proxy"),
     path("accounts/login/", oauth_views.LoginViewWithProviders.as_view(), name="login"),
     path("accounts/logout/", AccountLogoutView.as_view(), name="logout"),
     path("accounts/oauth/<slug:provider>/", oauth_views.oauth_login, name="oauth_login"),

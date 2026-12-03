@@ -6,7 +6,7 @@
   {% if approval_graph %}{% include 'workflows/partials/review_assets.html' %}{% endif %}
 {% endblock %}
 {% block content %}
-  <a href="{% url 'dat:my_detail' dat.pk %}" class="btn-flat">Retour au dossier</a>
+  <a href="{% url 'dat:my_detail' dat.pk %}" class="btn-flat u-inline-flex u-items-center">Retour au dossier</a>
   {% if approval_graph %}
     {% include 'workflows/graph_nodes.html' %}
     <article class="card cinta-card"><div class="card-content">

@@ -9,7 +9,7 @@
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0"/>
         {% block turbolinks-cache-control %}<meta name="turbolinks-cache-control" content="no-cache">{% endblock %}
         <title>{% block title %}{% endblock %} | {{ application_name }}</title>
-        {% block favicon %}<link href="{% static 'imgs/logo.ico' %}" rel="icon" type="image/x-icon">{% endblock %}
+        {% block favicon %}<link href="{% static 'imgs/DoDat_logo.svg' %}" rel="icon" type="image/svg+xml">{% endblock %}
         <link rel="preconnect" href="https://fonts.googleapis.com">
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
         <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
@@ -41,7 +41,7 @@
             <dmc-sidenav id="app-sidebar" class="app-sidebar" aria-label="{% trans 'Navigation principale' %}">
               <div class="app-brand">
                 <a class="app-brand__link" href="{% url 'dat:my_list' %}">
-                  <img class="app-brand__mark" src="{% static 'imgs/app-brand-mark.svg' %}" width="36" height="36" alt="" aria-hidden="true">
+                  <img class="app-brand__mark" src="{% static 'imgs/DoDat_logo.svg' %}" width="36" height="36" alt="" aria-hidden="true">
                   <span class="app-brand__copy">
                     <strong>DoDat</strong>
                     <small>Cintamaya</small>
@@ -121,9 +121,8 @@
                     <span class="sr-only">{% trans "Afficher le menu" %}</span>
                   </button>
                   <div class="topbar__heading">
-                    <p class="topbar__eyebrow">{% block page_eyebrow %}{{ current_module.verbose_name|default:'Cintafactory' }}{% endblock %}</p>
                     <div class="topbar__title-line">
-                      <h1 class="topbar__title">{% block page_title %}{{ current_module.verbose_name|default:'Espace de travail' }}{% endblock %}</h1>
+                      <h1 class="topbar__title">{% block page_title %}{% trans "Espace de travail" %}{% endblock %}</h1>
                       {% block page_title_meta %}{% endblock %}
                     </div>
                   </div>
@@ -132,12 +131,12 @@
                   <div class="topbar-search">
                     <form class="topbar-search__form" role="search" method="get" action="{% url 'dat:search_page' %}">
                       <i class="material-icons topbar-search__icon" aria-hidden="true">search</i>
-                      <label class="sr-only" for="topbar-search">{% trans "Rechercher un DAT, un flux ou une application" %}</label>
+                      <label class="sr-only" for="topbar-search">{% trans "Rechercher une application ou un DAT" %}</label>
                       <input
                         id="topbar-search"
                         type="search"
                         name="q"
-                        placeholder="{% trans 'Rechercher un DAT, un flux...' %}"
+                        placeholder="{% trans 'Rechercher une application ou un DAT' %}"
                         autocomplete="off"
                         data-search-url="{% url 'dat:topbar_search' %}"
                       >
