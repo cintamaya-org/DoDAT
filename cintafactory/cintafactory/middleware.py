@@ -50,6 +50,8 @@ class AppSecurityHeadersMiddleware:
         img_sources = "'self' data: blob:"
         if public_media_origin:
             img_sources = f"{img_sources} {public_media_origin}"
+        drawio_origin = settings.DRAWIO_PUBLIC_ORIGIN.strip()
+        drawio_source = f" {drawio_origin}" if drawio_origin else ""
         if request.path == "/diagrams/likec4/editor/viewer.html":
             # Fail closed when the trusted viewer response did not supply its
             # nonce-bearing policy (including error and direct-navigation paths).
@@ -64,7 +66,6 @@ class AppSecurityHeadersMiddleware:
         ):
             # ArchForge's SvelteKit document uses an inline hydration bootstrap.
             # Keep that exception scoped to its authenticated same-origin proxy.
-            drawio_origin = settings.DRAWIO_PUBLIC_ORIGIN
             csp_policy = (
                 "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; "
                 "frame-ancestors 'self'; "
@@ -76,9 +77,9 @@ class AppSecurityHeadersMiddleware:
                 "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com "
                 "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; "
                 "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; "
-                f"frame-src 'self' {drawio_origin}; "
+                f"frame-src 'self'{drawio_source}; "
                 "worker-src 'self' data: blob:; "
-                f"connect-src 'self' {drawio_origin} https://cdn.jsdelivr.net"
+                f"connect-src 'self'{drawio_source} https://cdn.jsdelivr.net"
             )
         elif request.path.startswith("/diagrams/likec4/editor"):
             csp_policy = (
@@ -103,8 +104,8 @@ class AppSecurityHeadersMiddleware:
                 "script-src 'self' https://cdnjs.cloudflare.com; "
                 "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; "
                 "font-src 'self' https://fonts.gstatic.com; "
-                f"frame-src 'self' {settings.DRAWIO_PUBLIC_ORIGIN}; "
-                f"connect-src 'self' {settings.DRAWIO_PUBLIC_ORIGIN}"
+                f"frame-src 'self'{drawio_source}; "
+                f"connect-src 'self'{drawio_source}"
             )
         response.setdefault("Content-Security-Policy", csp_policy)
         response.setdefault("X-Content-Type-Options", "nosniff")

@@ -890,12 +890,10 @@
           }
           const nextSlug = data.sub_section_slug || slug;
           const nextHtml = data.sub_section_html;
-          delete container.dataset.viewHtml;
-          container.classList.remove("dat-sub-section-editing");
-          enableAllEditButtons();
-          editState.slug = null;
           if (nextHtml) {
             container.outerHTML = nextHtml;
+            editState.slug = null;
+            enableAllEditButtons();
             refreshTooltips();
             const updated = document.querySelector(`[data-sub-section-slug="${nextSlug}"]`);
             if (updated) {
@@ -938,8 +936,11 @@
       return;
     }
     editState.slug = slug;
+    // Materialize removes ripples from the original nodes, so don't save them in the view HTML.
+    const view = container.cloneNode(true);
+    view.querySelectorAll(".waves-ripple").forEach((ripple) => ripple.remove());
+    container.dataset.viewHtml = view.innerHTML;
     disableOtherEditButtons(slug);
-    container.dataset.viewHtml = container.innerHTML;
     container.classList.add("dat-sub-section-editing");
     emitSectionEditEvent("dat:section-edit-start", slug);
     container.innerHTML = `

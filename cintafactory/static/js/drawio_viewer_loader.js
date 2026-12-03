@@ -12,6 +12,10 @@
     openSequence: 0,
   };
   const VIEWER_LOADING_DELAY_MS = 300;
+  const PREVIEW_REQUEST_TIMEOUT_MS = 8000;
+  const PREVIEW_RETRY_DELAYS_MS = [400, 1500];
+  const PREVIEW_RETRY_STATUSES = new Set([408, 502, 503, 504]);
+  const pendingDrawioPreviews = new Map();
   const VIEWERJS_CSS_URL = "https://cdnjs.cloudflare.com/ajax/libs/viewerjs/1.11.6/viewer.min.css";
   const VIEWERJS_CSS_INTEGRITY =
     "sha384-k+swX2i6jE7YLgIRI5Gs81wcyww8As59DuESi6wnY3SpqHyNAEIZ+AAcOW4RPLYA";
@@ -403,29 +407,62 @@
       });
   }
 
+  async function fetchDrawioPreview(diagramId) {
+    const url = `/diagrams/${encodeURIComponent(diagramId)}/viewer-context/`;
+    for (let attempt = 0; ; attempt += 1) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), PREVIEW_REQUEST_TIMEOUT_MS);
+      let response;
+      try {
+        response = await fetch(url, {
+          cache: "no-store",
+          credentials: "same-origin",
+          redirect: "manual",
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (response.type === "opaqueredirect") {
+          throw new Error(`Redirection inattendue (${url})`);
+        }
+        if (!response.ok) {
+          const requestId = response.headers.get("X-Request-ID");
+          throw new Error(`HTTP ${response.status} (${url}${requestId ? `, requête ${requestId}` : ""})`);
+        }
+        const data = await response.json();
+        const diagram = data?.diagram;
+        const thumbnailUrl = diagram?.thumbnail_url || diagram?.thumbnail;
+        const imageUrls = Array.isArray(diagram?.image_urls) ? diagram.image_urls : [];
+        return {
+          images: imageUrls.length ? imageUrls : (thumbnailUrl ? [thumbnailUrl] : []),
+          title: diagram?.title || `Diagramme #${diagramId}`,
+        };
+      } catch (error) {
+        const retryable = controller.signal.aborted || error instanceof TypeError ||
+          PREVIEW_RETRY_STATUSES.has(response?.status);
+        if (!retryable || attempt >= PREVIEW_RETRY_DELAYS_MS.length) {
+          throw error;
+        }
+      } finally {
+        window.clearTimeout(timer);
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, PREVIEW_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+
+  function loadDrawioPreview(diagramId) {
+    if (!pendingDrawioPreviews.has(diagramId)) {
+      // Share active loads, then fetch fresh metadata on the next open or toggle.
+      const request = fetchDrawioPreview(diagramId).finally(() => pendingDrawioPreviews.delete(diagramId));
+      pendingDrawioPreviews.set(diagramId, request);
+    }
+    return pendingDrawioPreviews.get(diagramId);
+  }
+
   function openViewer(diagramId) {
     if (!diagramId) {
       return Promise.resolve();
     }
-    const fallbackTitle = `Diagramme #${diagramId}`;
-    return openAsync(fallbackTitle, () =>
-      fetch(`/diagrams/${diagramId}/viewer-context/`, {
-        method: "GET",
-        credentials: "same-origin",
-        headers: { Accept: "application/json" },
-      }).then((response) => {
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-        return response.json();
-      }).then((data) => {
-        const thumbnailUrl = data.diagram?.thumbnail_url;
-        const imageUrls = Array.isArray(data.diagram?.image_urls) ? data.diagram.image_urls : [];
-        return {
-          images: imageUrls.length ? imageUrls : (thumbnailUrl ? [thumbnailUrl] : []),
-          title: data.diagram?.title || fallbackTitle,
-        };
-      }),
+    return openAsync(`Diagramme #${diagramId}`, () => loadDrawioPreview(diagramId),
       "Affichage du diagramme impossible. Merci de réessayer.",
       "Aucun aperçu n'est disponible pour ce diagramme.");
   }
@@ -472,6 +509,7 @@
     openImage: openImage,
     openImages: openImages,
     openLikeC4: openLikeC4,
+    loadDrawioPreview,
   };
 })();
 
@@ -947,12 +985,16 @@
 
 // Inline Draw.io preview toggler (Afficher/Cacher)
 (function () {
+  if (window.CintaDatDrawioInlinePreviews) {
+    return;
+  }
+
   const TOGGLE_SELECTOR = ".dat-drawio-toggle-input";
   const TARGET_SELECTOR = '[data-drawio-table="true"]';
   const PREVIEW_ROW_CLASS = "dat-drawio-preview-row";
   const STYLE_ID = "dat-drawio-preview-style";
   const LOG_PREFIX = "[DAT drawio inline]";
-  const previewCache = new Map();
+  const likec4PreviewCache = new Map();
   const editLocks = new Set();
 
   function logWith(level, message, payload) {
@@ -1404,9 +1446,9 @@
       return Promise.resolve({ error: new Error("missing_descriptor") });
     }
     const key = String(descriptor.key || "");
-    if (previewCache.has(key)) {
+    if (likec4PreviewCache.has(key)) {
       logDebug("Utilisation du cache pour la miniature", { diagramId: key });
-      return previewCache.get(key);
+      return likec4PreviewCache.get(key);
     }
     let promise = null;
     if (descriptor.type === "likec4") {
@@ -1453,44 +1495,14 @@
         });
       }
     } else {
-      logDebug("Chargement du contexte viewer pour miniature", { diagramId: key });
-      promise = fetch(`/diagrams/${descriptor.id}/viewer-context/`, {
-        method: "GET",
-        credentials: "same-origin",
-        headers: { Accept: "application/json" },
-      })
-        .then((response) => {
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
-          }
-          return response.json();
-        })
-        .then((data) => {
-          const diagram = data && data.diagram ? data.diagram : {};
-          const imageUrls = Array.isArray(diagram.image_urls) ? diagram.image_urls : [];
-          const images = imageUrls.map((url, index) => ({
-            src: url,
-            label: `Page ${index + 1}`,
-          }));
-          logDebug("Contexte preview chargé", {
-            diagramId: key,
-            hasThumbnail: Boolean(diagram.thumbnail_url || diagram.thumbnail),
-          });
-          return {
-            title: diagram.title || descriptor.title || `Diagramme #${descriptor.id}`,
-            images,
-            thumbnail: images.length ? null : diagram.thumbnail_url || diagram.thumbnail || null,
-          };
-        })
-        .catch((error) => {
-          logWarn("Echec du chargement du contexte preview", {
-            diagramId: key,
-            error,
-          });
-          return { error: error || new Error("preview_load_failed") };
-        });
+      return window.CintaDatViewer.loadDrawioPreview(descriptor.id)
+        .then(({ title, images }) => ({
+          title,
+          images: images.map((src, index) => ({ src, label: `Page ${index + 1}` })),
+        }))
+        .catch((error) => ({ error }));
     }
-    previewCache.set(key, promise);
+    likec4PreviewCache.set(key, promise);
     return promise;
   }
 
@@ -1511,7 +1523,6 @@
         targetId: target.id || null,
       });
     }
-    const tasks = [];
     rows.forEach((row) => {
       const descriptor = getDiagramDescriptor(row);
       if (!descriptor) {
@@ -1522,11 +1533,9 @@
       }
       const previewRow = ensurePreviewRow(row, descriptor.key);
       renderLoading(previewRow, descriptor);
-      tasks.push(
-        fetchPreview(descriptor).then((payload) => {
-          renderPreview(previewRow, descriptor, payload);
-        })
-      );
+      fetchPreview(descriptor).then((payload) => {
+        renderPreview(previewRow, descriptor, payload);
+      });
     });
     logDebug("Affichage des miniatures demandé", {
       targetId: target.id || null,
@@ -1534,10 +1543,6 @@
     });
     setPreviewState(target, { visible: true, loaded: true });
     setToggleState(toggle, true);
-    return Promise.allSettled(tasks).then(() => {
-      setPreviewState(target, { visible: true, loaded: true });
-      setToggleState(toggle, true);
-    });
   }
 
   function hidePreviews(target, toggle) {
@@ -1704,4 +1709,6 @@
     logDebug("Déverrouillage des miniatures après édition", { slug });
     unlockSection(slug);
   });
+
+  window.CintaDatDrawioInlinePreviews = true;
 })();

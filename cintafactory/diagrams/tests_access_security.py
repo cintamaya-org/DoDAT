@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+import hashlib
+import hmac
 import json
 import uuid
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -150,6 +153,59 @@ class DiagramAuthorizationSecurityTests(TestCase):
         self.assertEqual(self.client.get(root + "api/chats/chat/messages", query).status_code, 404)
         upstream.assert_not_called()
 
+    @override_settings(ARCHFORGE_INTERNAL_URL="http://frontend-dodat", ARCHFORGE_CONNECTOR_SECRET="test-secret")
+    @mock.patch("diagrams.archforge_connector._upstream.open")
+    def test_archforge_settings_require_do_dat_superuser_and_csrf(self, upstream):
+        client = Client(enforce_csrf_checks=True)
+        settings_url = "/integrations/archforge/settings"
+        prompts_url = settings_url + "/api/config/prompts"
+        csrf_url = settings_url + "/api/csrf-token"
+        staff = get_user_model().objects.create_user(username="settings-staff", is_staff=True, role=self.owner.role)
+
+        for path in (settings_url, prompts_url, csrf_url):
+            self.assertEqual(client.get(path).status_code, 302)
+        for user in (self.assignee, self.dat_admin, staff):
+            client.force_login(user)
+            for path in (settings_url, prompts_url, csrf_url):
+                with self.subTest(user=user.username, path=path):
+                    self.assertEqual(client.get(path).status_code, 403)
+        upstream.assert_not_called()
+
+        client.force_login(self.global_admin)
+        upstream.return_value.status = 200
+        upstream.return_value.headers = {"Content-Type": "text/html"}
+        upstream.return_value.read.return_value = b"<html>ArchForge app</html>"
+        response = client.get(settings_url, {"tab": "advanced"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(upstream.call_args.args[0].full_url, "http://frontend-dodat/")
+        upstream.reset_mock()
+
+        payload = b'{"settings": []}'
+        self.assertEqual(client.put(prompts_url, payload, content_type="application/json").status_code, 403)
+        token = client.get(csrf_url).json()["csrf_token"]
+        self.assertEqual(client.delete(settings_url + "/api/diagrams", HTTP_X_CSRFTOKEN=token).status_code, 404)
+        self.assertEqual(client.post(prompts_url, HTTP_X_CSRFTOKEN=token).status_code, 404)
+        upstream.assert_not_called()
+
+        upstream.return_value.headers = {"Content-Type": "application/json"}
+        upstream.return_value.read.return_value = b"[]"
+        response = client.put(prompts_url, payload, content_type="application/json", HTTP_X_CSRFTOKEN=token)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        forwarded = upstream.call_args.args[0]
+        scope = "archforge-settings-v1"
+        self.assertEqual(forwarded.full_url, "http://frontend-dodat/api/config/prompts")
+        self.assertEqual(forwarded.data, payload)
+        self.assertEqual(forwarded.get_header("X-dodat-diagram-id"), scope)
+        signature_payload = "\n".join((
+            forwarded.get_header("X-dodat-timestamp"), "PUT", "/api/config/prompts", str(self.global_admin.pk),
+            scope, "application/json", hashlib.sha256(payload).hexdigest(),
+        ))
+        key = hmac.new(b"test-secret", scope.encode(), hashlib.sha256).hexdigest().encode()
+        signature = hmac.new(key, signature_payload.encode(), hashlib.sha256).hexdigest()
+        self.assertEqual(forwarded.get_header("X-dodat-signature"), signature)
+
     @override_settings(
         ARCHFORGE_INTERNAL_URL="http://frontend-dodat",
         ARCHFORGE_CONNECTOR_SECRET="test-secret",
@@ -167,7 +223,9 @@ class DiagramAuthorizationSecurityTests(TestCase):
             {**query, "drawio_url": "https://other.example/editor"},
         )
         self.assertEqual(config.status_code, 200)
-        self.assertTrue(config.json()["drawioUrl"].startswith("http://testserver/diagrams/drawio/proxy/?"))
+        drawio_url = config.json()["drawioUrl"]
+        self.assertTrue(drawio_url.startswith("http://testserver/diagrams/drawio/proxy/?"))
+        self.assertEqual(parse_qs(urlsplit(drawio_url).query)["archforgeBridge"], ["1"])
         url = root + f"chats/chat?diagram_id={diagram.pk}"
         self.assertEqual(client.put(url, "{}", content_type="application/json").status_code, 403)
         workspace = root + f"integrations/dodat/workspace?diagram_id={diagram.pk}"
@@ -178,16 +236,32 @@ class DiagramAuthorizationSecurityTests(TestCase):
         upstream.return_value.status = 200
         upstream.return_value.headers = {"Content-Type": "application/json"}
         upstream.return_value.read.return_value = b"{}"
-        with mock.patch.object(DrawIODiagram, "read_xml", return_value="<mxGraphModel/>"):
-            result = client.post(
-                workspace, '{"name":"Other title","xml":"other"}',
-                content_type="application/json", headers={"X-CSRFToken": token},
-            )
-        self.assertEqual(result.status_code, 200)
-        self.assertEqual(
-            json.loads(upstream.call_args.args[0].data),
-            {"name": diagram.title, "xml": "<mxGraphModel/>"},
-        )
+        blank_graph = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>'
+        populated_graph = blank_graph.replace("</root>", '<mxCell id="2" parent="1" value="Existing"/></root>')
+        for stored_xml, expected_xml in (
+            ("", blank_graph),
+            ("<mxGraphModel/>", blank_graph),
+            (populated_graph, populated_graph),
+        ):
+            with self.subTest(stored_xml=stored_xml):
+                with mock.patch.object(DrawIODiagram, "read_xml", return_value=stored_xml):
+                    result = client.post(
+                        workspace, '{"name":"Other title","xml":"other"}',
+                        content_type="application/json", headers={"X-CSRFToken": token},
+                    )
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(
+                    json.loads(upstream.call_args.args[0].data),
+                    {"name": diagram.title, "xml": expected_xml},
+                )
+
+        diagram.xml_file.name = f"diagrams/{diagram.pk}/diagram.drawio"
+        diagram.save(update_fields=["xml_file"])
+        upstream.reset_mock()
+        with mock.patch.object(DrawIODiagram, "read_xml", return_value=""):
+            result = client.post(workspace, "{}", content_type="application/json", headers={"X-CSRFToken": token})
+        self.assertEqual(result.status_code, 503)
+        upstream.assert_not_called()
 
     @override_settings(ARCHFORGE_INTERNAL_URL="http://frontend-dodat", ARCHFORGE_CONNECTOR_SECRET="test-secret")
     @mock.patch("diagrams.archforge_connector._upstream.open")

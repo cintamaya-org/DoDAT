@@ -2942,7 +2942,7 @@ body:has(dialog.dat-modal[open]) {
 }
 
 .dat-sub-section.dat-sub-section-editing {
-    border: 0;
+    border: 1px dotted #b0bec5;
     border-radius: 12px;
     padding: 0;
     background: #f5faff;
@@ -3691,18 +3691,15 @@ body:has(dialog.dat-modal[open]) {
     gap: 0.35rem;
 }
 
-.dat-repeater-move {
+.dat-repeater .dat-repeater-move {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 0;
     min-width: 32px;
     width: 32px;
     height: 32px;
-    line-height: 32px;
     border-radius: 999px;
-}
-
-.dat-repeater-move .material-icons {
-    font-size: 1.2rem;
-    line-height: 32px;
 }
 
 .dat-drawio-modal-content {

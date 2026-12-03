@@ -1,4 +1,4 @@
-<section class="approval-workspace" id="section-validation" aria-labelledby="approval-title">
+<section class="approval-workspace" id="section-validation" aria-labelledby="approval-title"{% if floating_review_details %} data-floating-review-details{% endif %}>
   <header class="review-header">
     <h2 id="approval-title">Approbations du dossier</h2>
     <a href="{% url 'workflows:my_approvals' %}">Mes approbations</a>
@@ -31,10 +31,12 @@
           <div class="review-results" hidden></div>
         </div>
       </div>
-      <div class="review-scroll" role="region" aria-label="Circuit de validation" tabindex="0">
-        {% for layout in review_diagram.layouts %}
-          {% include 'workflows/partials/review_canvas.html' %}
-        {% endfor %}
+      <div class="review-canvas-area">
+        <div class="review-scroll" role="region" aria-label="Circuit de validation" tabindex="0">
+          {% for layout in review_diagram.layouts %}
+            {% include 'workflows/partials/review_canvas.html' %}
+          {% endfor %}
+        </div>
       </div>
       <div class="review-legend" aria-label="Légende des états">
         {% if not approval_graph %}<span data-tone="unknown">État historique</span>{% endif %}
@@ -49,12 +51,19 @@
         <article class="review-step" id="review-{{ step.id }}" aria-labelledby="approval-step-title-{{ step.id }}"
                  data-step="{{ step.id }}" data-after="{{ step.after|join:' ' }}" data-tone="{{ step.tone }}"
                  data-lane="{{ step.lane }}" data-role-label="{{ step.roles }}">
-          <span class="review-status" data-tone="{{ step.tone }}">{{ step.status }}</span>
-          <h3 id="approval-step-title-{{ step.id }}" tabindex="-1">{{ step.name }}</h3>
-          {% if approval_graph %}
-            {% include 'workflows/partials/review_step.html' with node=step.detail %}
-          {% elif step.description %}<p>{{ step.description }}</p>{% endif %}
-          <button type="button" class="review-back" hidden>Revenir au circuit</button>
+          <div class="review-step-header">
+            <span class="review-status" data-tone="{{ step.tone }}">{{ step.status }}</span>
+            {% if floating_review_details %}
+              <button type="button" class="review-details-close" aria-label="Fermer les détails de l’étape" hidden>Fermer</button>
+            {% endif %}
+          </div>
+          <div class="review-step-body"{% if floating_review_details %} tabindex="0"{% endif %}>
+            <h3 id="approval-step-title-{{ step.id }}" tabindex="-1">{{ step.name }}</h3>
+            {% if approval_graph %}
+              {% include 'workflows/partials/review_step.html' with node=step.detail %}
+            {% elif step.description %}<p>{{ step.description }}</p>{% endif %}
+            {% if not floating_review_details %}<button type="button" class="review-back" hidden>Revenir au circuit</button>{% endif %}
+          </div>
         </article>
       {% endfor %}
     </div>

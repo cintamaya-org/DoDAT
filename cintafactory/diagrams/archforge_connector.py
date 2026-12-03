@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Same-origin connector for the private ArchForge embedded workspace."""
+"""Same-origin connector for the ArchForge editor and administrator settings."""
 
 import hashlib
 import hmac
@@ -26,7 +26,7 @@ from django.views.decorators.http import require_http_methods
 from cintafactory.async_jobs import enqueue_drawio_export_job
 from .access import get_diagram_for_user, require_diagram_write
 from .models import DrawIODiagram
-from .validation import validate_drawio_xml
+from .validation import BLANK_DRAWIO_XML, validate_drawio_xml
 from .views import _build_embed_url, _collect_library_urls, _resolve_public_drawio_url
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,17 @@ _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
 _ASSET_PATH = re.compile(r"(?:_app|icons)(?:/[A-Za-z0-9_.-]+)+")
 _ROOT_ASSETS = {"Cintamaya_ArchForge_Vector.svg", "cintamaya-loader.png"}
 _DIAGRAM_ACCESS_ERRORS = (Http404, PermissionDenied, ValidationError, ValueError, TypeError)
+_SETTINGS_SCOPE = "archforge-settings-v1"
+_SETTINGS_API_PREFIX = "settings/api/"
+_SETTINGS_SKILL = re.compile(r"harness/skills/(?i:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
+_SETTINGS_METHODS = {
+    "config/prompts": {"GET", "HEAD", "PUT"},
+    "config/providers/openrouter": {"GET", "HEAD", "PUT"},
+    "config/providers/ollama": {"GET", "HEAD", "PUT"},
+    "harness/config": {"GET", "HEAD", "PUT"},
+    "harness/tools": {"GET", "HEAD"},
+    "harness/skills": {"GET", "HEAD", "POST"},
+}
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -74,18 +85,18 @@ def _connector_enabled() -> bool:
     )
 
 
-def _signed_headers(request, diagram, method, target, content_type, body):
+def _signed_headers(request, scope, method, target, content_type, body):
     timestamp = str(int(time.time()))
     user_id = str(request.user.pk)
-    diagram_id = str(diagram.pk)
     digest = hashlib.sha256(body or b"").hexdigest()
-    payload = "\n".join((timestamp, method, target, user_id, diagram_id, content_type, digest))
-    signature = hmac.new(
-        settings.ARCHFORGE_CONNECTOR_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
+    payload = "\n".join((timestamp, method, target, user_id, scope, content_type, digest))
+    key = settings.ARCHFORGE_CONNECTOR_SECRET.encode("utf-8")
+    if scope == _SETTINGS_SCOPE:
+        key = hmac.new(key, _SETTINGS_SCOPE.encode("utf-8"), hashlib.sha256).hexdigest().encode("ascii")
+    signature = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return {
         "X-DoDAT-User-Id": user_id,
-        "X-DoDAT-Diagram-Id": diagram_id,
+        "X-DoDAT-Diagram-Id": scope,
         "X-DoDAT-Timestamp": timestamp,
         "X-DoDAT-Body-SHA256": digest,
         "X-DoDAT-Signature": signature,
@@ -106,7 +117,7 @@ def _editable_diagram(user, diagram_id):
     return require_diagram_write(diagram, user)
 
 
-def _proxy_response(request, path: str, *, diagram=None, body=None):
+def _proxy_response(request, path: str, *, diagram=None, body=None, settings_scope=False):
     request_id = _request_id(request)
     base_url = str(getattr(settings, "ARCHFORGE_INTERNAL_URL", "") or "").rstrip("/")
     if not base_url or not _safe_path(path):
@@ -141,7 +152,7 @@ def _proxy_response(request, path: str, *, diagram=None, body=None):
         return _with_request_id(HttpResponse(status=404), request_id)
 
     target = "/" + quote(path, safe="/@:+,;=-._~")
-    if diagram is not None and request.GET:
+    if (diagram is not None or settings_scope) and request.GET:
         target += "?" + request.GET.urlencode()
     upstream_url = base_url + target
     method = request.method
@@ -151,8 +162,10 @@ def _proxy_response(request, path: str, *, diagram=None, body=None):
     if payload is not None:
         content_type = (request.headers.get("Content-Type") or "application/json").strip()
         headers["Content-Type"] = content_type
-    if diagram is not None:
-        headers.update(_signed_headers(request, diagram, method, target, content_type, payload))
+    if settings_scope:
+        headers.update(_signed_headers(request, _SETTINGS_SCOPE, method, target, content_type, payload))
+    elif diagram is not None:
+        headers.update(_signed_headers(request, str(diagram.pk), method, target, content_type, payload))
     upstream_request = Request(upstream_url, data=payload, headers=headers, method=method)
     timeout = max(1, int(getattr(settings, "ARCHFORGE_CONNECTOR_TIMEOUT", 30)))
     if path.endswith("/events"):
@@ -270,6 +283,41 @@ def _proxy_response(request, path: str, *, diagram=None, body=None):
     return _with_request_id(response, request_id)
 
 
+def _read_api_body(request, request_id):
+    if request.method in {"GET", "HEAD"}:
+        return None, None
+    try:
+        content_length = int(request.META.get("CONTENT_LENGTH") or "0")
+    except ValueError:
+        return None, _with_request_id(JsonResponse({"detail": "Invalid content length."}, status=400), request_id)
+    if content_length <= _MAX_API_BODY:
+        body = request.read(_MAX_API_BODY + 1)
+        if len(body) <= _MAX_API_BODY:
+            return body, None
+    return None, _with_request_id(JsonResponse({"detail": "Request is too large."}, status=413), request_id)
+
+
+def _proxy_settings(request, path, request_id):
+    if path == "settings":
+        if request.method not in {"GET", "HEAD"}:
+            return _with_request_id(HttpResponse(status=405, headers={"Allow": "GET, HEAD"}), request_id)
+        # Serve the SPA shell at the dedicated settings URL.
+        return _proxy_response(request, "")
+
+    api_path = path.removeprefix(_SETTINGS_API_PREFIX)
+    if api_path == "csrf-token" and request.method == "GET":
+        return _with_request_id(JsonResponse({"csrf_token": get_token(request)}), request_id)
+    allowed_methods = _SETTINGS_METHODS.get(api_path)
+    if _SETTINGS_SKILL.fullmatch(api_path):
+        allowed_methods = {"PUT", "DELETE"}
+    if not allowed_methods or request.method not in allowed_methods:
+        return _with_request_id(HttpResponse(status=404), request_id)
+    body, error = _read_api_body(request, request_id)
+    if error is not None:
+        return error
+    return _proxy_response(request, f"api/{api_path}", body=body, settings_scope=True)
+
+
 @never_cache
 @login_required
 @csrf_protect
@@ -279,6 +327,9 @@ def archforge_proxy(request, path=""):
     """Proxy ArchForge assets/API through DoDAT's authenticated origin."""
     request_id = _request_id(request)
     path = path or ""
+    settings_request = path == "settings" or path.startswith(_SETTINGS_API_PREFIX)
+    if settings_request and not (request.user.is_active and request.user.is_superuser):
+        return _with_request_id(HttpResponse(status=403), request_id)
     _log(
         logging.INFO,
         "ArchForge connector request received",
@@ -296,6 +347,9 @@ def archforge_proxy(request, path=""):
     if not _safe_path(path):
         _log(logging.WARNING, "ArchForge connector rejected unsafe path", request_id, path="[redacted]")
         return _with_request_id(HttpResponse(status=404), request_id)
+
+    if settings_request:
+        return _proxy_settings(request, path, request_id)
 
     if path.startswith("api/"):
         api_path = path[4:]
@@ -323,17 +377,9 @@ def archforge_proxy(request, path=""):
             diagram_id=str(diagram.pk),
             user_id=str(request.user.pk),
         )
-        body = None
-        if request.method not in {"GET", "HEAD"}:
-            try:
-                content_length = int(request.META.get("CONTENT_LENGTH") or "0")
-            except ValueError:
-                return _with_request_id(JsonResponse({"detail": "Invalid content length."}, status=400), request_id)
-            if content_length > _MAX_API_BODY:
-                return _with_request_id(JsonResponse({"detail": "Request is too large."}, status=413), request_id)
-            body = request.read(_MAX_API_BODY + 1)
-            if len(body) > _MAX_API_BODY:
-                return _with_request_id(JsonResponse({"detail": "Request is too large."}, status=413), request_id)
+        body, error = _read_api_body(request, request_id)
+        if error is not None:
+            return error
 
         if api_path == "integrations/dodat/csrf-token" and request.method == "GET":
             response = JsonResponse({"csrf_token": get_token(request)})
@@ -343,16 +389,21 @@ def archforge_proxy(request, path=""):
 
         if api_path == "integrations/dodat/editor-config" and request.method == "GET":
             drawio_url = _build_embed_url(
-                _collect_library_urls(request), _resolve_public_drawio_url(request), request
+                _collect_library_urls(request), _resolve_public_drawio_url(request), request, archforge_bridge=True
             )
             return _with_request_id(JsonResponse({"drawioUrl": drawio_url}), request_id)
 
         if api_path == "integrations/dodat/workspace":
             if request.method != "POST":
                 return _with_request_id(HttpResponse(status=405, headers={"Allow": "POST"}), request_id)
-            payload = json.dumps(
-                {"name": diagram.title, "xml": diagram.read_xml() or "<mxGraphModel/>"}
-            ).encode("utf-8")
+            xml = diagram.read_xml()
+            if not xml and diagram.xml_file:
+                # read_xml also returns an empty string on storage failure.
+                response = JsonResponse({"detail": "Impossible de lire le fichier Draw.io."}, status=503)
+                return _with_request_id(response, request_id)
+            if xml.strip() in {"", "<mxGraphModel/>"}:
+                xml = BLANK_DRAWIO_XML
+            payload = json.dumps({"name": diagram.title, "xml": xml}).encode("utf-8")
             _log(
                 logging.INFO,
                 "ArchForge workspace requested",

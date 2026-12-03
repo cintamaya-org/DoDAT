@@ -22,7 +22,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.core.files.base import ContentFile
-from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
@@ -39,7 +39,7 @@ from cintafactory.async_jobs import enqueue_drawio_export_job, enqueue_likec4_ex
 from cintafactory.operations.slo_baseline import emit_baseline_metric
 from .forms import DiagramForm
 from .models import DrawIODiagram, LikeC4Diagram, likec4_png_path_for, valid_drawio_png_path
-from .validation import validate_drawio_xml, sanitize_diagram_title
+from .validation import BLANK_DRAWIO_XML, validate_drawio_xml, sanitize_diagram_title
 from .access import diagram_queryset_for_user, get_diagram_for_user, require_diagram_write, bind_diagram
 from .likec4_scope import (
     REVISION_RE, png_prefix, valid_png_path, read_source, refresh_revision,
@@ -134,7 +134,7 @@ class DiagramCreateView(ModuleContextMixin, LoginRequiredMixin, CreateView):
         obj = form.save(commit=False)
         obj.owner = self.request.user
         obj.save()
-        obj.write_xml("<mxGraphModel/>")
+        obj.write_xml(BLANK_DRAWIO_XML)
         return redirect("diagrams:edit", pk=obj.pk)
 
 
@@ -223,7 +223,9 @@ def _resolve_public_drawio_url(request=None) -> str:
     return public_url
 
 
-def _build_embed_url(library_urls: list[str], public_url: str | None = None, request=None) -> str:
+def _build_embed_url(
+    library_urls: list[str], public_url: str | None = None, request=None, *, archforge_bridge: bool = False
+) -> str:
     base_url = public_url or settings.DRAWIO_PUBLIC_URL
     base_parts = urlsplit(base_url)
     if not base_parts.netloc and request is not None:
@@ -231,7 +233,10 @@ def _build_embed_url(library_urls: list[str], public_url: str | None = None, req
         base_url = request.build_absolute_uri(base_url)
         base_parts = urlsplit(base_url)
     base_path = base_parts.path or "/"
-    base_query = base_parts.query
+    base_query = "&".join(
+        pair for pair in base_parts.query.split("&")
+        if unquote(pair.partition("=")[0]) != "archforgeBridge"
+    )
     libs = settings.DRAWIO_LIBS or DRAWIO_DEFAULT_LIBS
     params = {
         "embed": "1",
@@ -242,6 +247,7 @@ def _build_embed_url(library_urls: list[str], public_url: str | None = None, req
         "autosave": "1",
         "tabs": "0",
         "libs": libs,
+        "archforgeBridge": "1" if archforge_bridge else "0",
     }
     query = urlencode(params)
     if library_urls:
@@ -592,8 +598,9 @@ class DiagramEditView(ModuleContextMixin, LoginRequiredMixin, TemplateView):
         context["diagram_xml"] = diagram.read_xml()
         library_urls = _collect_library_urls(self.request)
         public_url = _resolve_public_drawio_url(self.request)
-        context["drawio_embed_url"] = _build_embed_url(library_urls, public_url, self.request)
-        context["drawio_origin"] = _origin_from(public_url)
+        embed_url = _build_embed_url(library_urls, public_url, self.request)
+        context["drawio_embed_url"] = embed_url
+        context["drawio_origin"] = _origin_from(embed_url)
         return context
 
 
@@ -1018,6 +1025,14 @@ def drawio_proxy(request, path: str = ""):
         raise Http404("draw.io unavailable")
     upstream = upstream_base if not normalized_path else f"{upstream_base}/{normalized_path.lstrip('/')}"
     query = request.META.get("QUERY_STRING")
+    if (
+        normalized_path in {"", "index.html"}
+        and request.GET.get("embed") == "1"
+        and "archforgeBridge" not in request.GET
+    ):
+        # Older DoDAT iframes lack a bridge mode. Keep them in the native editor
+        # even when the shared Draw.io image includes ArchForge's locking plugin.
+        return HttpResponseRedirect(f"{request.path}?{query}&archforgeBridge=0")
     if query:
         upstream = f"{upstream}?{query}"
 
@@ -1252,13 +1267,13 @@ def diagram_embed_context(request, pk: int):
     library_urls = _collect_library_urls(request)
     public_url = _resolve_public_drawio_url(request)
     embed_url = _build_embed_url(library_urls, public_url, request)
-    diagram_xml = diagram.read_xml() or "<mxGraphModel/>"
+    diagram_xml = diagram.read_xml() or BLANK_DRAWIO_XML
     payload = {
         "ok": True,
         "diagram": {"id": diagram.pk, "title": diagram.title},
         "drawio": {
             "embed_url": embed_url,
-            "origin": _origin_from(public_url),
+            "origin": _origin_from(embed_url),
             "xml": diagram_xml,
             "save_xml_url": reverse("diagrams:save_xml", args=[diagram.pk]),
             "save_thumbnail_url": reverse("diagrams:save_thumbnail", args=[diagram.pk]),

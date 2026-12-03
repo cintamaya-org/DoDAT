@@ -1,5 +1,5 @@
 {% load dat_extras %}
-{% include 'workflows/graph_nodes.html' %}
+{% include 'workflows/graph_nodes.html' with floating_review_details=True %}
 {% if not approval_graph %}
 <section class="dat-validation-workspace" aria-labelledby="dat-validation-title">
   <article class="card cinta-card dat-validation-overview">

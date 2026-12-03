@@ -481,9 +481,9 @@ ARCHFORGE_CONNECTOR_TIMEOUT = max(1, int(os.getenv("ARCHFORGE_CONNECTOR_TIMEOUT"
 
 def _origin_from_url(url: str) -> str:
     parts = urlsplit(url)
-    if parts.scheme and parts.netloc:
+    if parts.scheme in {"http", "https"} and parts.netloc:
         return f"{parts.scheme}://{parts.netloc}"
-    return url
+    return ""
 
 
 # Keep CSP bound to the browser-facing Draw.io origin. Browsers cannot frame
@@ -491,8 +491,8 @@ def _origin_from_url(url: str) -> str:
 DRAWIO_PUBLIC_ORIGIN = _origin_from_url(DRAWIO_PUBLIC_URL)
 
 # Content Security Policy (effective when django-csp is installed)
-CSP_FRAME_SRC = ["'self'", DRAWIO_PUBLIC_ORIGIN]
-CSP_CONNECT_SRC = ["'self'", DRAWIO_PUBLIC_ORIGIN]
+CSP_FRAME_SRC = ["'self'"] + ([DRAWIO_PUBLIC_ORIGIN] if DRAWIO_PUBLIC_ORIGIN else [])
+CSP_CONNECT_SRC = ["'self'"] + ([DRAWIO_PUBLIC_ORIGIN] if DRAWIO_PUBLIC_ORIGIN else [])
 CSP_IMG_SRC = ["'self'", "data:", "blob:"]
 CSP_SCRIPT_SRC = ["'self'", "https://cdnjs.cloudflare.com"]
 CSP_STYLE_SRC = ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdnjs.cloudflare.com"]
