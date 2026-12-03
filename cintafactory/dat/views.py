@@ -147,10 +147,12 @@ from .utils import (
 from workflows.notifications import create_user_notification
 from workflows.exceptions import WorkflowPermissionDenied, WorkflowTransitionUnavailable
 from workflows.services import (
+    ensure_workflow_instance,
     transition_workflow,
     workflow_can,
     workflow_has_capability,
     workflow_state_label,
+    workflow_state_metadata,
     workflow_state_permission_roles,
     workflow_states,
 )
@@ -1282,12 +1284,41 @@ def build_workflow_node_statuses(
     return node_statuses
 
 
+def section_lock_message(dat: DAT | None) -> str:
+    """Explain why section content is read-only using the pinned workflow state."""
+    if dat is None:
+        return ""
+
+    from workflows.graph_engine import is_graph
+
+    try:
+        instance = ensure_workflow_instance(dat)
+    except AttributeError:
+        return ""
+    if not is_graph(instance):
+        if instance.current_state == DATStatus.VALIDER:
+            return "Le DAT est validé ; son ancienne version du workflow est archivée."
+        if instance.current_state == DATStatus.REFUSE:
+            return "Le DAT est refusé ; son ancienne version du workflow est archivée."
+        return "Cette ancienne version du workflow est archivée ; ce DAT est en lecture seule."
+
+    metadata = workflow_state_metadata(dat)
+    capabilities = set(metadata.get("capabilities") or ())
+    if "approved" in capabilities:
+        return "Le DAT est validé et n'est plus modifiable."
+    if "rejected" in capabilities:
+        return "Le DAT est refusé et n'est plus modifiable."
+    if "terminal" in capabilities:
+        return "Le DAT est clôturé et n'est plus modifiable."
+    if instance.data.get("archived"):
+        return "Ce DAT est archivé et n'est plus modifiable."
+    return ""
+
+
 def section_is_locked(status_info: dict | None, *, dat: DAT | None = None) -> bool:
-    if dat is not None:
-        if workflow_has_capability(dat, "terminal"):
-            return True
+    if dat is None:
         return False
-    return False
+    return workflow_has_capability(dat, "terminal") or bool(section_lock_message(dat))
 
 
 def build_section_payload(
@@ -1390,6 +1421,7 @@ def build_section_payload(
     else:
         status_map, status_choices = section_status_map, section_status_choices
     default_status_value = _default_status_value(status_choices)
+    lock_message = section_lock_message(dat)
     entry_value_map: dict[str, object] = {}
     for section in sections_list:
         for sub_section in section.sub_sections.all():
@@ -1441,11 +1473,9 @@ def build_section_payload(
             section.slug,
             {"has_status": False, "value": None, "label": None, "commentaire": ""},
         )
-        is_locked = section_is_locked(section_status, dat=dat)
+        is_locked = bool(lock_message)
         section_can_edit = False if section.slug == "validation" else section.can_user_edit(user)
-        if workflow_has_capability(dat, "terminal"):
-            section_can_edit = False
-        elif is_locked:
+        if is_locked:
             section_can_edit = False
         attachments_enabled = section_has_attachments(section.slug)
         attachments = list(section.attachments.all()) if attachments_enabled else []
@@ -1467,7 +1497,7 @@ def build_section_payload(
             for target in validation_targets:
                 if not section_has_status(target.slug):
                     continue
-                if workflow_has_capability(dat, "terminal"):
+                if is_locked:
                     continue
                 if target.can_user_edit(user):
                     validation_allowed_sections[target.slug] = True
@@ -1480,7 +1510,7 @@ def build_section_payload(
                 for target in validation_targets:
                     if not section_has_status(target.slug):
                         continue
-                    if workflow_has_capability(dat, "terminal"):
+                    if is_locked:
                         continue
                     if not target.can_user_edit(user):
                         continue
@@ -1562,10 +1592,11 @@ def build_section_payload(
                 "has_status": bool(section_status.get("has_status")) and not graph_approvals,
                 "status": section_status,
                 "status_locked": is_locked,
+                "status_lock_message": lock_message,
                 "can_update_status": bool(
                     not graph_approvals and section_status.get("has_status")
                     and user_can_update_section_status(dat, section, user)
-                    and not workflow_has_capability(dat, "terminal")
+                    and not is_locked
                 ),
                 "validation_allowed_sections": validation_allowed_sections,
                 "validation_reserve_allowed_sections": validation_reserve_allowed_sections,
@@ -1675,7 +1706,9 @@ def build_validation_section_rows(
         section_responsible = responsible_users.get(section.slug)
         responsible_status_value = info.get("responsable_value")
         reserve_message = str(info.get("reserve_message") or "").strip()
-        can_manage_section = bool(not is_terminal and section.can_user_edit(user))
+        can_manage_section = bool(
+            not is_terminal and not section_is_locked(None, dat=dat) and section.can_user_edit(user)
+        )
         latest_candidates = [section.updated_at, latest_activity_by_section.get(section.slug)]
         for part in parts:
             latest_entry = part._get_current_entry()
@@ -1851,7 +1884,7 @@ def render_section_attachments_snippet(
 def upload_section_attachment(request, dat_pk: int, section_slug: str):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     section = get_object_or_404(DATSection, dat=dat, metadata__slug=section_slug)
     if not section.can_user_edit(request.user):
@@ -1981,7 +2014,7 @@ def download_section_attachment(request, dat_pk: int, attachment_pk: int):
 def remove_section_attachment(request, dat_pk: int, attachment_pk: int):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     attachment = get_object_or_404(
         DATSectionAttachment.objects.select_related("section__dat"),
@@ -2319,7 +2352,7 @@ def remove_dat_admin_from_overview(request, pk: int, user_id: str):
 def update_section_status(request, dat_pk: int, section_slug: str):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     section = get_object_or_404(DATSection, dat=dat, metadata__slug=section_slug)
     if sync_dat_sections_if_needed(dat):
@@ -2471,7 +2504,7 @@ def update_section_status(request, dat_pk: int, section_slug: str):
 def update_section_responsible_status(request, dat_pk: int, section_slug: str):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     section = get_object_or_404(DATSection, dat=dat, metadata__slug=section_slug)
     sync_dat_sections_if_needed(dat)
@@ -2589,7 +2622,7 @@ def update_section_responsible_status(request, dat_pk: int, section_slug: str):
 def update_section_reserve(request, dat_pk: int, section_slug: str):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     section = get_object_or_404(DATSection, dat=dat, metadata__slug=section_slug)
     sync_dat_sections_if_needed(dat)
@@ -2740,6 +2773,8 @@ def update_section_reserve(request, dat_pk: int, section_slug: str):
 def clear_section_reserve(request, dat_pk: int, section_slug: str):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
+    if section_is_locked(None, dat=dat):
+        raise PermissionDenied
     section = get_object_or_404(DATSection, dat=dat, metadata__slug=section_slug)
     sync_dat_sections_if_needed(dat)
     if section.slug == "validation" or not section_has_status(section.slug):
@@ -3716,7 +3751,7 @@ class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
             )
             self.section = self.sub_section.section
             dat = self.section.dat
-            if workflow_has_capability(dat, "terminal"):
+            if section_is_locked(None, dat=dat):
                 raise PermissionDenied
             if sync_dat_sections_if_needed(self.section.dat):
                 self.sub_section = get_object_or_404(
@@ -4113,7 +4148,7 @@ def create_schema_diagram(request, dat_pk: int):
         filter_dat_queryset_for_user(DAT.objects.prefetch_related("sections__allowed_roles"), request.user),
         pk=dat_pk,
     )
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     target_section = None
 
@@ -4546,7 +4581,7 @@ def _update_repeater_part(part: DATPart, rows: list[dict[str, str]]) -> tuple[bo
 def parse_schema_diagram(request, dat_pk: int):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     architecture_section = dat.sections.select_related("metadata").filter(metadata__slug="architecture").first()
     if architecture_section is None:
