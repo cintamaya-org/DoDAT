@@ -340,10 +340,15 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
 STATIC_URL = '/static/'
+DODAT_THEME_DIR_VALUE = os.getenv("DODAT_THEME_DIR", "").strip()
+DODAT_THEME_DIR = Path(DODAT_THEME_DIR_VALUE).expanduser().resolve() if DODAT_THEME_DIR_VALUE else None
 
 STATICFILES_DIRS = [
     BASE_DIR / "static",
 ]
+if DODAT_THEME_DIR is not None:
+    # Theme CSS, fonts, and logos are collected under a stable public prefix.
+    STATICFILES_DIRS.append(("dodat-theme", DODAT_THEME_DIR))
 
 STATIC_ROOT = Path(os.getenv("DJANGO_STATIC_ROOT", BASE_DIR / "staticfiles"))
 

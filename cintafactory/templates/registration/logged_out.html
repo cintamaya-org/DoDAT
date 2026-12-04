@@ -33,7 +33,11 @@
             </div>
         </section>
         <aside class="login-page__illustration">
-            <img src="{% static 'imgs/cintamata_logo_typogramme_signature.png' %}" alt="{% trans 'Logo CINTAMATA' %}">
+            {% if theme_logo_url %}
+                <img src="{{ theme_logo_url }}" alt="{{ theme_name }}">
+            {% else %}
+                <img src="{% static 'imgs/cintamata_logo_typogramme_signature.png' %}" alt="{% trans 'Logo CINTAMATA' %}">
+            {% endif %}
         </aside>
     </div>
 {% endblock %}

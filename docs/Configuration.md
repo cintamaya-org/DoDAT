@@ -358,10 +358,10 @@ Créés automatiquement sous `cintafactory/conf/` si absents :
 | `external_notifications.json` | Backends notifications | Liste vide. |
 | `dat_viewflow_template.json` | Disposition du graphe DAT | Modèle intégré. |
 | `section_blueprints.json` | Structure des sections | Copie du blueprint versionné. |
-| `theming/active.json` | Thème actif | `base`. |
-| `theming/base/tokens.json` | Palette/typographie | Thème Cinta classique. |
 
 Ces fichiers sont runtime. Monter volume persistant si modifications doivent survivre aux conteneurs. URL admin masquée n'est pas une barrière de sécurité : authentification et permissions restent obligatoires.
+
+Les anciens fichiers `conf/theming/active.json` et `conf/theming/base/tokens.json`, s'ils existent déjà, ne sont plus générés ni chargés. Configurer un thème de déploiement avec `DODAT_THEME_DIR`; voir [Intégrer un thème d'entreprise](./ThemeIntegration.md).
 
 Le sélecteur optionnel `conf/workflows.json` et ses définitions sont ajoutés par l’exploitant. Voir [Workflows d’approbation DAT](#workflows-dapprobation-dat).
 

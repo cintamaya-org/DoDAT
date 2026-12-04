@@ -17,25 +17,22 @@ from workflows.exceptions import WorkflowError
 
 
 class WorkflowManagementCommandCoverageTests(SimpleTestCase):
-    @mock.patch("workflows.management.commands.sync_workflows.sync_workflow_definitions")
-    @mock.patch("workflows.management.commands.sync_workflows.transaction.atomic")
-    @mock.patch("workflows.management.commands.sync_workflows.transaction.set_rollback")
-    def test_sync_workflows_check_rolls_back_and_normal_run_publishes(self, set_rollback, atomic, sync):
+    @mock.patch("workflows.management.commands.sync_workflows.sync_selected_workflow")
+    def test_sync_workflows_check_rolls_back_and_normal_run_publishes(self, sync):
         from io import StringIO
 
+        sync.return_value = SimpleNamespace(target_version=3, migrated=2)
         check_output = StringIO()
         call_command("sync_workflows", "--check", stdout=check_output)
-        self.assertIn("no changes saved", check_output.getvalue())
-        sync.assert_called_once_with()
-        set_rollback.assert_called_once_with(True)
+        self.assertIn("No changes saved", check_output.getvalue())
+        sync.assert_called_once_with(None, preview=True)
 
         sync.reset_mock()
-        set_rollback.reset_mock()
         apply_output = StringIO()
         call_command("sync_workflows", stdout=apply_output)
-        self.assertIn("synchronised and published", apply_output.getvalue())
-        sync.assert_called_once_with()
-        set_rollback.assert_not_called()
+        self.assertIn("Published workflow v3", apply_output.getvalue())
+        self.assertIn("Open DATs restarted: 2", apply_output.getvalue())
+        sync.assert_called_once_with(None, preview=False)
 
     @mock.patch("workflows.management.commands.migrate_workflow_instances.migrate_workflow_instances")
     @mock.patch("workflows.management.commands.migrate_workflow_instances.transaction.atomic")

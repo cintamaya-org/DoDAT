@@ -167,10 +167,11 @@ class DATVersionTransactionTests(TransactionTestCase):
 
     def test_migration_seeds_numeric_maximum_and_preserves_legacy_spellings(self):
         previous = [("dat", "0006_dat_board_order_index")]
-        current = [("dat", "0007_application_dat_versions")]
+        migration_target = [("dat", "0007_application_dat_versions")]
         executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
         executor.migrate(previous)
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate(current))
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
         apps = executor.loader.project_state(previous).apps
         direction = apps.get_model("users", "BusinessDirection").objects.create(name="Legacy", slug="version-legacy")
         app = apps.get_model("dat", "Application").objects.create(name="Legacy", code="LEG", business_direction=direction)
@@ -178,7 +179,8 @@ class DATVersionTransactionTests(TransactionTestCase):
         for reference in ("7", "010", "REV-900", ""):
             legacy.objects.create(application=app, business_direction=direction, title="Legacy", reference=reference)
 
-        MigrationExecutor(connection).migrate(current)
+        MigrationExecutor(connection).migrate(migration_target)
+        MigrationExecutor(connection).migrate(latest)
         dats = DAT.objects.filter(application_id=app.pk)
         self.assertCountEqual(dats.values_list("reference", flat=True), ["7", "010", "REV-900", ""])
         dat = dats.get(reference="7")

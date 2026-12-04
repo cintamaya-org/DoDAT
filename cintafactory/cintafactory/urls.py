@@ -34,6 +34,7 @@ from material.frontend import modules as material_modules
 from account.views import AccountLogoutView
 from cintafactory.admin_config import load_admin_config
 from cintafactory.operations import views_health
+from cintafactory.theme_views import theme_tokens_css
 from diagrams.archforge_connector import archforge_proxy
 from users import oauth_views
 
@@ -41,6 +42,7 @@ _admin_cipher = load_admin_config().get("cipher_url", "3b63cbd5-52d0-4af9-9a61-6
 
 urlpatterns = [
     path("", RedirectView.as_view(url="/accounts/login", permanent=False)),
+    path("theme/tokens.css", theme_tokens_css, name="theme_tokens_css"),
     path("health/live", views_health.health_live, name="health_live"),
     path("health/ready", views_health.health_ready, name="health_ready"),
     path("metrics", views_health.metrics, name="metrics"),
