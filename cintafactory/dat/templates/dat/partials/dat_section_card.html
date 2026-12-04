@@ -31,15 +31,8 @@
         {% endif %}
         {% if container.has_status %}
           {% with blocked_value=container.status_values|get_item:"blocked" %}
-          {% section_status_icon container.status.value as section_status_icon %}
-          <div class="dat-section-status-chip dat-section-status-chip--{{ section_status_icon.tone }}">
-            <span class="{{ section_status_icon.variant }} dat-section-status-icon" aria-hidden="true">
-              {{ section_status_icon.name|default:'radio_button_unchecked' }}
-            </span>
-            <span class="dat-section-status-chip__label">{{ container.status.label|default:"En cours" }}</span>
-          </div>
           {% if container.status_locked %}
-            <span class="cinta-status-badge cinta-status-badge--validated dat-section-locked-chip">Section validée</span>
+            <span class="cinta-status-badge cinta-status-badge--todo dat-section-locked-chip">Verrouillée</span>
           {% endif %}
           {% if container.status.commentaire and container.status.value != blocked_value %}
             <p class="dat-section-status-note">{{ container.status.commentaire }}</p>
@@ -164,14 +157,14 @@
 	    {% for part in container.parts %}
 	      {% include "dat/partials/dat_sub_section_card.html" with part=part container=container container_section=container.section dat=dat subsection_card=subsection_cards %}
 	    {% endfor %}
+	    {% if container.status_locked %}
+	      <div class="dat-section-status-message dat-section-status-message--locked">
+	        <i class="material-icons" aria-hidden="true">lock</i>
+	        <span>{{ container.status_lock_message }}</span>
+	      </div>
+	    {% endif %}
 	    {% if container.has_status %}
 	      <div class="dat-section-status-actions">
-        {% if container.status_locked %}
-          <div class="dat-section-status-message dat-section-status-message--locked">
-            <i class="material-icons" aria-hidden="true">lock</i>
-            <span>Cette section est validée et n'est plus modifiable.</span>
-          </div>
-        {% endif %}
 	        {% if container.can_update_status and not container.status_locked %}
 	          <div class="dat-section-status-actions__buttons">
 	            {% with validate_value=container.status_values|get_item:"validated" blocked_value=container.status_values|get_item:"blocked" default_value=container.status_values|get_item:"default" %}
