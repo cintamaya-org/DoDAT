@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/playwright:v1.64.0-noble@sha256:06a9939e57531807f8d5fd76ce44b53165ffb7d7501d87ab10e285c20b1e971f AS runtime
+FROM mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5 AS runtime
 # Existing layout dependency, pinned rather than removed during isolation.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends graphviz=2.42.2-9ubuntu0.1 libbrotli1=1.1.0-2ubuntu0.1 \
