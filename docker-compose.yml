@@ -90,7 +90,7 @@ services:
     command: ["/entrypoint.sh"]
 
   db:
-    image: postgres:16
+    image: postgres:19
     container_name: ${APP_NAME}_db
     restart: unless-stopped
     environment:

@@ -82,7 +82,7 @@ services:
     command: python manage.py runserver 0.0.0.0:8000
 
   db:
-    image: postgres:16
+    image: postgres:19
     container_name: test_factory_db
     environment:
       POSTGRES_DB: test_factory_db
