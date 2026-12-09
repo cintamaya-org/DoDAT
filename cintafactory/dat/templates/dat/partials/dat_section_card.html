@@ -42,17 +42,20 @@
       </div>
     </div>
     <div class="dat-sub-section dat-sub-section--tight">
-      <h6 class="u-mt-0 u-flex u-items-center u-gap-0-5 text-body">
-        <i class="material-icons" aria-hidden="true">group</i>
-        Responsables de la section
-      </h6>
-      {% if container.section_responsibles %}
-        <div class="u-flex u-flex-wrap u-gap-0-5">
-          {% for responsible in container.section_responsibles %}
-            <span class="chip green lighten-5">{{ responsible.display }}</span>
-          {% endfor %}
-        </div>
-      {% else %}
+      <div class="u-flex u-flex-wrap u-items-center u-gap-0-5">
+        <h6 class="u-m-0 u-flex u-items-center u-gap-0-5 text-body">
+          <i class="material-icons" aria-hidden="true">group</i>
+          Responsables de la section
+        </h6>
+        {% if container.section_responsibles %}
+          <div class="u-flex u-flex-wrap u-gap-0-5">
+            {% for responsible in container.section_responsibles %}
+              <span class="chip green lighten-5">{{ responsible.display }}</span>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </div>
+      {% if not container.section_responsibles %}
         <p class="u-m-0 text-muted">Aucun responsable affecté.</p>
       {% endif %}
     </div>

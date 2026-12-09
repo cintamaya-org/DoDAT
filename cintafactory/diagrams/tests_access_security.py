@@ -159,14 +159,15 @@ class DiagramAuthorizationSecurityTests(TestCase):
         client = Client(enforce_csrf_checks=True)
         settings_url = "/integrations/archforge/settings"
         prompts_url = settings_url + "/api/config/prompts"
+        chat_providers_url = settings_url + "/api/config/chat-providers"
         csrf_url = settings_url + "/api/csrf-token"
         staff = get_user_model().objects.create_user(username="settings-staff", is_staff=True, role=self.owner.role)
 
-        for path in (settings_url, prompts_url, csrf_url):
+        for path in (settings_url, prompts_url, chat_providers_url, csrf_url):
             self.assertEqual(client.get(path).status_code, 302)
         for user in (self.assignee, self.dat_admin, staff):
             client.force_login(user)
-            for path in (settings_url, prompts_url, csrf_url):
+            for path in (settings_url, prompts_url, chat_providers_url, csrf_url):
                 with self.subTest(user=user.username, path=path):
                     self.assertEqual(client.get(path).status_code, 403)
         upstream.assert_not_called()
@@ -182,7 +183,9 @@ class DiagramAuthorizationSecurityTests(TestCase):
         upstream.reset_mock()
 
         payload = b'{"settings": []}'
+        provider_payload = b'{"provider":"openai-api","enabled":true}'
         self.assertEqual(client.put(prompts_url, payload, content_type="application/json").status_code, 403)
+        self.assertEqual(client.put(chat_providers_url, provider_payload, content_type="application/json").status_code, 403)
         token = client.get(csrf_url).json()["csrf_token"]
         self.assertEqual(client.delete(settings_url + "/api/diagrams", HTTP_X_CSRFTOKEN=token).status_code, 404)
         self.assertEqual(client.post(prompts_url, HTTP_X_CSRFTOKEN=token).status_code, 404)
@@ -205,6 +208,17 @@ class DiagramAuthorizationSecurityTests(TestCase):
         key = hmac.new(b"test-secret", scope.encode(), hashlib.sha256).hexdigest().encode()
         signature = hmac.new(key, signature_payload.encode(), hashlib.sha256).hexdigest()
         self.assertEqual(forwarded.get_header("X-dodat-signature"), signature)
+
+        self.assertEqual(client.get(chat_providers_url).status_code, 200)
+        self.assertEqual(upstream.call_args.args[0].full_url, "http://frontend-dodat/api/config/chat-providers")
+        upstream.return_value.status = 204
+        upstream.return_value.read.return_value = b""
+        response = client.put(chat_providers_url, provider_payload, content_type="application/json", HTTP_X_CSRFTOKEN=token)
+        self.assertEqual(response.status_code, 204)
+        forwarded = upstream.call_args.args[0]
+        self.assertEqual(forwarded.full_url, "http://frontend-dodat/api/config/chat-providers")
+        self.assertEqual(forwarded.get_header("X-dodat-diagram-id"), scope)
+        self.assertEqual(forwarded.data, provider_payload)
 
     @override_settings(
         ARCHFORGE_INTERNAL_URL="http://frontend-dodat",

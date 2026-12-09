@@ -56,22 +56,22 @@
   --cinta-color-neutral-bg: #f1f5f9;
   --cinta-color-neutral-text: #64748b;
   /* Shared status colors. Use these tokens for DAT, section, and workflow states. */
-  --cinta-color-status-todo: #737373;
+  --cinta-color-status-todo: #9c9c9c;
   --cinta-color-status-todo-tint: #f1f5f9;
   --cinta-color-status-todo-text: #475569;
-  --cinta-color-status-in-progress: #2f6fbd;
+  --cinta-color-status-in-progress: #95baf5;
   --cinta-color-status-in-progress-tint: #eff6ff;
   --cinta-color-status-in-progress-text: #1e40af;
-  --cinta-color-status-review: #1d4ed8;
+  --cinta-color-status-review: #4f8cee;
   --cinta-color-status-review-tint: #dbeafe;
   --cinta-color-status-review-text: #1e40af;
-  --cinta-color-status-reserve: #c2410c;
+  --cinta-color-status-reserve: #ff751f;
   --cinta-color-status-reserve-tint: #ffedd5;
   --cinta-color-status-reserve-text: #9a3412;
-  --cinta-color-status-refused: #b91c1c;
+  --cinta-color-status-refused: #f44740;
   --cinta-color-status-refused-tint: #fee2e2;
   --cinta-color-status-refused-text: #991b1b;
-  --cinta-color-status-validated: #15803d;
+  --cinta-color-status-validated: #4ec056;
   --cinta-color-status-validated-tint: #dcfce7;
   --cinta-color-status-validated-text: #166534;
   --cinta-color-status-foreground: #ffffff;
@@ -940,19 +940,20 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cinta-color-br
 
 .dat-list__section-statuses {
   display: flex;
-  flex-wrap: wrap;
-  min-width: 6rem;
+  flex-wrap: nowrap;
+  min-width: 7rem;
 }
 .dat-list__section-dot {
   display: inline-grid;
-  width: 16px;
+  flex: 0 0 20px;
+  width: 20px;
   height: 20px;
   place-items: center;
   cursor: help;
 }
 .dat-list__section-dot::before {
-  width: 9px;
-  height: 9px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: var(--section-dot-color, var(--cinta-color-status-todo));
   content: "";

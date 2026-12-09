@@ -537,7 +537,6 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
       }
 
       element.appendChild(hidden);
-      element.appendChild(chip);
       buttonGroup.appendChild(viewBtn);
       if (editBtn) {
         buttonGroup.appendChild(editBtn);
@@ -545,6 +544,11 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
         buttonGroup.appendChild(exportBtn);
       }
       element.appendChild(buttonGroup);
+      if (isEditMode) {
+        element.appendChild(chip);
+      } else {
+        element.insertBefore(chip, buttonGroup);
+      }
 
       updateDrawioChip(element, { id: baseValue, title: null }, { container });
 

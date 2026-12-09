@@ -41,6 +41,7 @@ _SETTINGS_API_PREFIX = "settings/api/"
 _SETTINGS_SKILL = re.compile(r"harness/skills/(?i:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
 _SETTINGS_METHODS = {
     "config/prompts": {"GET", "HEAD", "PUT"},
+    "config/chat-providers": {"GET", "HEAD", "PUT"},
     "config/providers/openrouter": {"GET", "HEAD", "PUT"},
     "config/providers/ollama": {"GET", "HEAD", "PUT"},
     "harness/config": {"GET", "HEAD", "PUT"},
