@@ -841,6 +841,12 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     if (runtime.drawioModal) {
       return runtime.drawioModal;
     }
+    const archforgeAvailable = Boolean(document.querySelector('[data-archforge-enabled="1"]'));
+    const editorSwitchMarkup = archforgeAvailable ? `
+          <div class="dat-drawio-editor-switch" role="group" aria-label="Éditeur du diagramme" hidden>
+            <button type="button" data-editor="archforge" aria-pressed="false">ArchForge</button>
+            <button type="button" data-editor="drawio" aria-pressed="false">Draw.io</button>
+          </div>` : "";
     const modal = document.createElement("div");
     modal.id = "dat-drawio-modal";
     modal.className = "modal dat-drawio-modal";
@@ -851,10 +857,7 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
             <span class="grey-text">Schémas</span>
             <h5 class="dat-drawio-modal-title">Éditeur Draw.io</h5>
           </div>
-          <div class="dat-drawio-editor-switch" role="group" aria-label="Éditeur du diagramme" hidden>
-            <button type="button" data-editor="archforge" aria-pressed="false">ArchForge</button>
-            <button type="button" data-editor="drawio" aria-pressed="false">Draw.io</button>
-          </div>
+          ${editorSwitchMarkup}
         </div>
         <div class="dat-drawio-modal-body">
           <div class="dat-drawio-modal-loader">
@@ -892,7 +895,7 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     const finishClose = () => {
       iframe.src = "about:blank";
       resetDrawioState();
-      editorSwitch.hidden = true;
+      if (editorSwitch) editorSwitch.hidden = true;
       showDrawioLoader();
       setDrawioModalOpen(false);
       runtime.likec4Context = null;
@@ -951,7 +954,7 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
         return instance;
       },
     };
-    editorSwitch.addEventListener("click", (event) => {
+    editorSwitch?.addEventListener("click", (event) => {
       const button = event.target.closest("[data-editor]");
       const context = runtime.editorContext;
       if (!button || !context || context.editor === button.dataset.editor || runtime.archforgeFlushWaiter) return;
@@ -1343,7 +1346,7 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     const modal = ensureDrawioModal();
     runtime.editorContext = null;
     modal.saveError.textContent = "";
-    modal.editorSwitch.hidden = true;
+    if (modal.editorSwitch) modal.editorSwitch.hidden = true;
     resetDrawioState();
     showDrawioLoader();
     setDrawioModalOpen(true);
@@ -1375,19 +1378,19 @@ window.CintaDatRepeater = window.CintaDatRepeater || (function () {
     const context = { diagramId, editor, archforgeEmbedUrl, requestId, flushReady: false };
     runtime.editorContext = context;
     modal.saveError.textContent = "";
-    modal.editorSwitch.hidden = !archforgeEmbedUrl;
+    if (modal.editorSwitch) modal.editorSwitch.hidden = !archforgeEmbedUrl;
     archforgeLog("info", "editor.open.requested", {
       requestId,
       diagramId,
       editor,
       embedUrlPresent: Boolean(archforgeEmbedUrl),
       switchExists: Boolean(modal.editorSwitch),
-      switchHidden: modal.editorSwitch.hidden,
+      switchHidden: modal.editorSwitch ? modal.editorSwitch.hidden : true,
     });
     if (isArchForge && !archforgeEmbedUrl) {
       archforgeLog("warn", "editor.open.archforge_unavailable", { requestId, diagramId, reason: "embed_url_missing" });
     }
-    modal.editorSwitch.querySelectorAll("[data-editor]").forEach((button) => {
+    modal.editorSwitch?.querySelectorAll("[data-editor]").forEach((button) => {
       const selected = button.dataset.editor === editor;
       button.classList.toggle("is-active", selected);
       button.setAttribute("aria-pressed", selected ? "true" : "false");

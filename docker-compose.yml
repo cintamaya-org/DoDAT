@@ -87,6 +87,7 @@ services:
     networks:
       - swag-network
       - app-internal
+      - archforge-connector
     command: ["/entrypoint.sh"]
 
   db:
@@ -224,6 +225,9 @@ volumes:
 
 networks:
   app-internal:
+    internal: true
+  archforge-connector:
+    name: ${ARCHFORGE_NETWORK_NAME:-dodat-archforge}
     internal: true
   service-egress:
   swag-network:

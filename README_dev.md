@@ -35,10 +35,15 @@ the source XML and applies its normal diagram permissions on every connector API
 request. The connector serves the ArchForge UI at the DoDAT origin and forwards only
 signed, diagram-scoped API requests over a private Docker network. ArchForge remains
 a separate service and database; its connected chat history is isolated per DoDAT
-user and diagram. The modal opens ArchForge first and lets the user switch to Draw.io.
+user and diagram. When configured, the modal opens ArchForge first and lets the user
+switch to Draw.io.
 Accepted ArchForge edits, manual saves, and restores are written through DoDAT's
 existing XML/export path. Concurrent edits use last-write-wins; reopening the modal
 refreshes that user's ArchForge workspace from the current DoDAT XML.
+
+When ArchForge is not configured, DoDAT opens the standard Draw.io editor without an
+editor switch. ArchForge integration routes, including `/integrations/archforge/settings`,
+return 404.
 
 For local Compose deployments, use the optional overlays in both projects and create
 the shared private network once:
