@@ -79,6 +79,8 @@ services:
       - ./cintafactory:/app
     ports:
       - "${DEV_BIND_ADDRESS:-127.0.0.1}:8101:8000"
+    networks:
+      - default
     command: python manage.py runserver 0.0.0.0:8000
 
   db:

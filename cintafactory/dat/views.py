@@ -3733,6 +3733,25 @@ class DatExportStatusView(DatExportBaseView):
         return JsonResponse(payload)
 
 
+def record_subsection_changes(subsection, actor, changes, *, history_id=None):
+    section = subsection.section
+    dat = section.dat
+    if changes or history_id is not None:
+        DATHistory.objects.create(
+            **({"id": history_id} if history_id is not None else {}),
+            dat=dat,
+            action=DATHistoryAction.SECTION_UPDATED,
+            performed_by=actor,
+            performed_by_display=format_user_display(actor) if actor else "",
+            details={
+                "section": {"slug": section.slug, "title": section.title},
+                "sub_section": {"slug": subsection.slug, "title": subsection.title},
+                "changes": changes,
+            },
+        )
+    refresh_dat_status(dat, actor=actor, force_in_progress=bool(changes))
+
+
 class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
     template_name = "dat/dat_sub_section_form.html"
     form_class = DATSubSectionForm
@@ -3766,6 +3785,19 @@ class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
             status_map, _choices = build_section_status_map(self.section.dat)
             if section_is_locked(status_map.get(self.section.slug), dat=self.section.dat):
                 raise PermissionDenied
+            self.proposal = None
+            if "proposal" in request.GET:
+                from cintafactory import doai, doai_proposals
+
+                if not doai.enabled() or not request.user.is_authenticated:
+                    raise Http404
+                try:
+                    self.proposal_id = uuid.UUID(request.GET["proposal"])
+                    self.proposal, _fields = doai_proposals.editor_state(request, self.sub_section, self.proposal_id)
+                except ValueError as exc:
+                    raise Http404 from exc
+                except doai_proposals.ProposalError as exc:
+                    return doai._error(exc.code, exc.status)
         except (Http404, PermissionDenied):
             raise
         except Exception:
@@ -3785,6 +3817,8 @@ class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
         kwargs = super().get_form_kwargs()
         kwargs["sub_section"] = self.sub_section
         kwargs["user"] = self.request.user
+        if self.proposal:
+            kwargs["proposed_values"] = {field["id"]: field["value"] for field in self.proposal["fields"]}
         return kwargs
 
     def get_context_data(self, **kwargs):
@@ -3793,34 +3827,35 @@ class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
         context["section"] = self.section
         context["dat"] = self.section.dat
         context["form_action"] = self.request.path
+        if self.proposal:
+            context["is_proposal"] = True
+            context["proposal_revision"] = self.proposal["revision"]
+            context["form_action"] = f"{self.request.path}?{self.request.GET.urlencode()}"
         return context
 
     def is_ajax(self) -> bool:
         return self.request.headers.get("x-requested-with") == "XMLHttpRequest"
 
     def form_valid(self, form):
+        if self.proposal:
+            from cintafactory.doai_proposals import ProposalError, edit_proposal
+
+            try:
+                edit_proposal(self.request, self.sub_section, self.proposal_id, form)
+            except ProposalError:
+                form.add_error(None, "La proposition a changé ou n’est plus disponible. Fermez puis rouvrez le formulaire.")
+                return self.form_invalid(form)
+            except ValidationError as exc:
+                form.add_error(None, exc)
+                return self.form_invalid(form)
+            if self.is_ajax():
+                return JsonResponse({"success": True, "message": "Brouillon DoAI enregistré."})
+            return super().form_valid(form)
         changes = form.save()
         dat = self.section.dat
+        actor = self.request.user if self.request.user.is_authenticated else None
+        record_subsection_changes(self.sub_section, actor, changes)
         if changes:
-            actor = self.request.user if self.request.user.is_authenticated else None
-            actor_display = format_user_display(actor) if actor else ""
-            DATHistory.objects.create(
-                dat=dat,
-                action=DATHistoryAction.SECTION_UPDATED,
-                performed_by=actor,
-                performed_by_display=actor_display,
-                details={
-                    "section": {
-                        "slug": self.section.slug,
-                        "title": self.section.title,
-                    },
-                    "sub_section": {
-                        "slug": self.sub_section.slug,
-                        "title": self.sub_section.title,
-                    },
-                    "changes": changes,
-                },
-            )
             message = f"La sous-section « {self.sub_section.title} » a été mise à jour."
             if not self.is_ajax():
                 messages.success(self.request, message)
@@ -3828,7 +3863,6 @@ class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
             message = "Aucune modification détectée sur cette sous-section."
             if not self.is_ajax():
                 messages.info(self.request, message)
-        refresh_dat_status(dat, actor=self.request.user, force_in_progress=bool(changes))
         if self.is_ajax():
             html = render_sub_section_snippet(
                 dat,

@@ -320,7 +320,12 @@ class RateLimitMiddleware:
             )
 
         user = getattr(request, "user", None)
-        if getattr(user, "is_authenticated", False):
+        # DoAI serves its build assets through authenticated views. Loading the
+        # chat UI should not use the user's allowance for app and chat actions.
+        doai_static = config.get("is_static_exluded") and request.method in {"GET", "HEAD"} and request.path.startswith(
+            ("/integrations/doai/_app/", "/integrations/doai/mascot/", "/integrations/doai/extension/")
+        )
+        if getattr(user, "is_authenticated", False) and not doai_static:
             app_user_limit = config["app"]["limit_per_user_per_minute"]
             user_key = f"{user.pk}"
             if self._is_over_limit("app", "user", user_key, app_user_limit, window_seconds):

@@ -28,6 +28,31 @@ Use these packs depending on what you need to work on.
 - Start `scaling` pack, then `observability` pack
 - Use for: end-to-end ops/reliability validation
 
+## Compose with optional extensions
+
+Use `scripts/dev-compose.sh` to combine the core development stack with any
+number of extension Compose overlays. The helper keeps one Compose project for
+all selected modules and accepts additional overlays without code changes.
+
+Start DoDat with ArchForge and DoAI:
+
+```bash
+./scripts/dev-compose.sh \
+  --extension-compose docker-compose.archforge.yml \
+  --extension-compose ../DoAI/compose.doai.yml \
+  --env-file ../DoAI/.env \
+  up -d --build
+```
+
+Add future extensions by passing another `--extension-compose` file and its
+`--env-file`, if needed. Use the same extension list for `ps`, `logs`, or `stop`
+so Compose sees the same combined stack. Set `DODAT_COMPOSE_PROJECT` only when
+you intentionally want an isolated stack with separate containers and volumes.
+
+For local fake-model testing, add
+`--extension-compose ../DoAI/.env.fake-compose.yml`. ArchForge's external network
+and connector secret must be set up as described below.
+
 ## ArchForge diagram editor (optional)
 
 DoDAT can load the private ArchForge workspace inside the diagram modal. DoDAT keeps

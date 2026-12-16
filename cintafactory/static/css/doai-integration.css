@@ -1,0 +1,112 @@
+.doai-page-frame {
+  display: block;
+  width: 100%;
+  height: calc(100dvh - var(--cinta-topbar-height) - 7rem);
+  min-height: 23rem;
+  border: 0;
+}
+
+.doai-launcher.btn {
+  position: fixed;
+  z-index: 20;
+  inset-inline-end: var(--cinta-space-6);
+  inset-block-end: var(--cinta-space-6);
+  display: grid;
+  place-items: center;
+  width: 5.5rem;
+  height: 5.5rem;
+  padding: 0;
+  border-radius: var(--cinta-radius-pill);
+  box-shadow: var(--cinta-shadow-popover);
+}
+
+.doai-launcher.btn[hidden] { display: none; }
+
+.doai-launcher .doai,
+.doai-dialog__mascot .doai {
+  display: block;
+  width: 5.25rem;
+  line-height: 0;
+  transition: transform 180ms ease-out;
+}
+
+.doai-launcher .doai svg,
+.doai-dialog__mascot .doai svg { width: 100%; }
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .doai-launcher .doai:hover,
+  .doai-dialog__mascot .doai:hover { transform: rotate(8deg) scale(1.08); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doai-launcher .doai,
+  .doai-dialog__mascot .doai,
+  .doai-dialog.card { transition: none; }
+}
+
+.doai-dialog.card {
+  /* Pin to the viewport and stack above DoDat's regular page UI. */
+  position: fixed;
+  z-index: 2147483647;
+  inset-block: auto var(--cinta-space-6);
+  inset-inline: auto var(--cinta-space-6);
+  width: min(28rem, calc(100vw - 3rem));
+  height: min(39rem, calc(100dvh - 3rem));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--cinta-color-border);
+  background: var(--cinta-color-surface);
+  color: var(--cinta-color-text);
+  box-shadow: var(--cinta-shadow-popover);
+  transition: height 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.doai-dialog.card.doai-dialog--expanded {
+  height: calc(100dvh - var(--cinta-space-6) - var(--cinta-space-6));
+  max-height: none;
+}
+
+.doai-dialog:not([open]) { display: none; }
+.doai-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+
+.doai-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--cinta-space-3) var(--cinta-space-4);
+  border-bottom: 1px solid var(--cinta-color-border);
+}
+
+.doai-dialog__brand {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--cinta-space-2);
+}
+
+.doai-dialog__mascot {
+  display: block;
+  width: 5.25rem;
+  height: 5.25rem;
+  flex: 0 0 auto;
+  line-height: 0;
+}
+
+.doai-dialog__header h2 { margin: 0; font-size: 1rem; font-weight: 700; }
+.doai-dialog__actions { display: flex; flex: 0 0 auto; align-items: center; gap: var(--cinta-space-1); }
+.doai-dialog iframe { width: 100%; height: 100%; border: 0; }
+
+@media (max-width: 600px) {
+  .doai-launcher.btn { inset-inline-end: var(--cinta-space-4); inset-block-end: var(--cinta-space-4); }
+  .doai-dialog.card {
+    inset-block-end: var(--cinta-space-3);
+    inset-inline: var(--cinta-space-3);
+    width: auto;
+  }
+  .doai-dialog.card.doai-dialog--expanded {
+    height: calc(100dvh - var(--cinta-space-3) - var(--cinta-space-3));
+  }
+}

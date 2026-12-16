@@ -1,0 +1,15 @@
+{% load i18n static %}
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DoAI</title>
+  <link rel="stylesheet" href="{% static 'css/design-system.css' %}">
+  <link rel="stylesheet" href="{% url 'theme_tokens_css' %}">
+  <link rel="stylesheet" href="{% static 'dodat-theme/theme.css' %}">
+</head>
+<body>
+  <p role="alert">{% trans "DoAI est indisponible. Réessayez dans quelques instants." %}</p>
+</body>
+</html>

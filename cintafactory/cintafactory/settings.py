@@ -222,6 +222,7 @@ TEMPLATES = [
                 'django.contrib.messages.context_processors.messages',
                 "cintafactory.context_processors.application_branding",
                 "cintafactory.context_processors.frontend_dev_logger",
+                "cintafactory.doai.template_context",
                 "material.frontend.context_processors.modules",
                 "workflows.context_processors.workflow_notifications",
             ],
@@ -483,6 +484,10 @@ DRAWIO_EXPORT_DELETE_OLD = os.getenv("DRAWIO_EXPORT_DELETE_OLD", "1").lower() in
 ARCHFORGE_INTERNAL_URL = os.getenv("ARCHFORGE_INTERNAL_URL", "").strip().rstrip("/")
 ARCHFORGE_CONNECTOR_SECRET = os.getenv("ARCHFORGE_CONNECTOR_SECRET", "").strip()
 ARCHFORGE_CONNECTOR_TIMEOUT = max(1, int(os.getenv("ARCHFORGE_CONNECTOR_TIMEOUT", "30")))
+
+DOAI_INTERNAL_URL = os.getenv("DOAI_INTERNAL_URL", "").strip().rstrip("/")
+DOAI_CONNECTOR_SECRET = os.getenv("DOAI_CONNECTOR_SECRET", "").strip()
+DOAI_CONTEXT_MAX_BYTES = max(1024, min(256_000, int(os.getenv("DOAI_CONTEXT_MAX_BYTES", "96_000"))))
 
 def _origin_from_url(url: str) -> str:
     parts = urlsplit(url)

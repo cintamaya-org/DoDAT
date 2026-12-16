@@ -33,6 +33,7 @@ from material.frontend import modules as material_modules
 
 from account.views import AccountLogoutView
 from cintafactory.admin_config import load_admin_config
+from cintafactory.doai import enabled as doai_enabled
 from cintafactory.operations import views_health
 from cintafactory.theme_views import theme_tokens_css
 from diagrams.archforge_connector import archforge_proxy
@@ -94,6 +95,9 @@ urlpatterns = [
     ),
     path("oauth/", include("oauth2_provider.urls", namespace="oauth2_provider")),
 ]
+
+if doai_enabled():
+    urlpatterns += [path("integrations/doai/", include("cintafactory.doai_urls"))]
 
 # Keep explicit app routes authoritative; Material also registers these modules.
 _explicit_namespaces = {

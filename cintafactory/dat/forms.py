@@ -608,17 +608,19 @@ class DATSubSectionForm(forms.Form):
     Form that exposes entries for a single DAT sub-section.
     """
 
-    def __init__(self, sub_section: DATSubSection, *args, user=None, **kwargs):
+    def __init__(self, sub_section: DATSubSection, *args, user=None, proposed_values=None, **kwargs):
         self.sub_section = sub_section
         self.user = user
         self.entries: list[dict[str, object]] = []
         super().__init__(*args, **kwargs)
         parts = sub_section.parts.order_by("order", "id")
+        if proposed_values is not None:
+            parts = parts.filter(pk__in=proposed_values)
         for part in parts:
             field_name = part.form_field_name()
             field = build_dat_part_field(part)
             self.fields[field_name] = field
-            initial_value = part.initial_value()
+            initial_value = part.initial_value() if proposed_values is None else proposed_values[str(part.pk)]
             if initial_value is not None:
                 self.initial[field_name] = initial_value
             self.entries.append(

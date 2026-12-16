@@ -91,6 +91,19 @@
                             <li>{% include module.menu with module=module %}</li>
                           {% endif %}
                         {% endfor %}
+                        {% if doai_enabled and request.user.is_authenticated %}
+                          <li>
+                            <div class="module-menu">
+                              <div class="module-menu__header">
+                                <a class="module-menu__link" href="{% url 'doai:chat' %}"
+                                   {% if request.resolver_match.view_name == 'doai:chat' %}aria-current="page"{% endif %}>
+                                  <span class="module-menu__icon"><i class="material-icons" aria-hidden="true">auto_awesome</i></span>
+                                  <span class="module-menu__title">DoAI</span>
+                                </a>
+                              </div>
+                            </div>
+                          </li>
+                        {% endif %}
                       {% endblock sidenav_items %}
                     </ul>
                   </li>
