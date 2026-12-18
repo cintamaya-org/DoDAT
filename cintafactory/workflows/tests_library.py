@@ -272,6 +272,89 @@ class WorkflowLibraryPublicationTests(GraphFixture, TestCase):
         sync_workflows_on_migrate(sender=apps.get_app_config("workflows"))
         self.assertEqual(Workflow.objects.get(code="dat-validation").active_version_id, original)
 
+    def test_deployment_migrates_all_legacy_dats_to_the_selected_graph(self):
+        from .definitions import WORKFLOW_DEFINITIONS
+        from .sync import sync_workflow_definitions
+        from dat.models import DATPart
+
+        old_graph = ensure_workflow_instance(self.dat).definition_version_id
+        decision = self.act("need", "porteur-demande", "submit")
+        sync_workflow_definitions(WORKFLOW_DEFINITIONS)
+        legacy_version = Workflow.objects.get(code="dat-validation").active_version_id
+
+        opened = DAT.objects.create(title="Legacy open", status="en_attente_de_revue",
+                                    application=self.dat.application, owner=self.dat.owner)
+        part = DATPart.objects.get(sub_section__section__dat=opened, key="nom_projet")
+        part.update_value("Preserve legacy content")
+        opened_pin = ensure_workflow_instance(opened)
+        closed = DAT.objects.create(title="Legacy approved", status="valider",
+                                    application=self.dat.application, owner=self.dat.owner)
+        closed_pin = ensure_workflow_instance(closed)
+        unpinned = DAT.objects.create(title="Legacy refused", status="refuse",
+                                      application=self.dat.application, owner=self.dat.owner)
+        self.assertFalse(WorkflowInstance.objects.filter(object_id=str(unpinned.pk)).exists())
+        self.select("parallel-review.json")
+
+        preview = self.publish("--upgrade-legacy", "--check")
+        self.assertIn("Open DATs restarted: 1", preview)
+        self.assertIn("Closed DATs archived: 2", preview)
+        self.assertEqual(Workflow.objects.get(code="dat-validation").active_version_id, legacy_version)
+        opened_pin.refresh_from_db()
+        self.assertEqual(opened_pin.current_state, "en_attente_de_revue")
+        self.assertFalse(WorkflowInstance.objects.filter(object_id=str(unpinned.pk)).exists())
+
+        sync_workflows_on_migrate(sender=apps.get_app_config("workflows"))
+        active = Workflow.objects.get(code="dat-validation").active_version
+        self.assertEqual(active.specification, load_graph(self.library / "parallel-review.json"))
+        opened.refresh_from_db()
+        opened_pin.refresh_from_db()
+        self.assertEqual((opened.status, opened_pin.current_state), ("nouvelle_demande", "nouvelle_demande"))
+        self.assertEqual(opened_pin.definition_version_id, active.pk)
+        self.assertEqual(DATPart.objects.get(pk=part.pk).value, "Preserve legacy content")
+        self.assertEqual(reconcile_graph(opened)["need"].status, "ready")
+
+        for dat, terminal_state in ((closed, "valider"), (unpinned, "refuse")):
+            dat.refresh_from_db()
+            instance = ensure_workflow_instance(dat)
+            self.assertEqual((dat.status, instance.current_state), (terminal_state, terminal_state))
+            self.assertEqual(instance.definition_version_id, active.pk)
+            self.assertEqual(instance.data, {"archived": True})
+            self.assertFalse(instance.node_attempts.exists())
+            self.assertTrue(instance.transition_events.filter(event="workflow-migrated").exists())
+        closed_pin.refresh_from_db()
+        self.assertEqual(closed_pin.definition_version_id, active.pk)
+
+        self.dat.refresh_from_db()
+        self.assertEqual(ensure_workflow_instance(self.dat).definition_version_id, old_graph)
+        decision.attempt.refresh_from_db()
+        self.assertTrue(decision.attempt.is_current)
+        self.assertFalse(WorkflowInstance.objects.filter(definition_version_id=legacy_version).exists())
+        self.assertIn("Open DATs restarted: 0. Closed DATs archived: 0", self.publish("--upgrade-legacy"))
+
+        call_command("reset_dat_statuses", "--apply", stdout=StringIO())
+        self.assertFalse(DAT.objects.exclude(status="nouvelle_demande").exists())
+
+    def test_deployment_upgrades_legacy_pins_without_switching_active_graph(self):
+        from .definitions import WORKFLOW_DEFINITIONS
+        from .graph_config import publish_graph
+        from .sync import sync_workflow_definitions
+
+        decision = self.act("need", "porteur-demande", "submit")
+        sync_workflow_definitions(WORKFLOW_DEFINITIONS)
+        legacy = DAT.objects.create(title="Legacy closed", status="valider",
+                                    application=self.dat.application, owner=self.dat.owner)
+        legacy_pin = ensure_workflow_instance(legacy)
+        active = publish_graph(self.spec)
+        self.select("parallel-review.json")
+
+        self.assertIn("Closed DATs archived: 1", self.publish("--upgrade-legacy"))
+        self.assertEqual(Workflow.objects.get(code="dat-validation").active_version_id, active.pk)
+        legacy_pin.refresh_from_db()
+        self.assertEqual(legacy_pin.definition_version_id, active.pk)
+        self.assertEqual(legacy_pin.current_state, "valider")
+        decision.attempt.refresh_from_db()
+        self.assertTrue(decision.attempt.is_current)
+
     def test_selected_parallel_workflow_executes_both_reviews_before_final(self):
         self.select("parallel-review.json")
         self.publish()
