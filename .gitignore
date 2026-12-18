@@ -52,6 +52,7 @@ Thumbs.db
 # pytest / coverage
 .coverage
 coverage.xml
+coverage/
 htmlcov/
 .cache/
 pytest_cache/
@@ -75,3 +76,13 @@ tmp/
 shell.sh
 
 uv.lock
+
+.Temp_workflow/
+Temp_workflow
+Temp_workflow/**
+Temp_workflow/*
+/Temp_workflow/**
+/Temp_workflow/*
+
+end2end_tests
+end2end_tests/**

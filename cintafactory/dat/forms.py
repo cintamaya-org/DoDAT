@@ -10,19 +10,25 @@ from typing import Dict, List, Optional, Set
 
 from django import forms
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
-from django.urls import reverse, reverse_lazy
+from django.conf import settings
+from django.db import transaction
+from django.urls import reverse
 from django.utils.safestring import mark_safe
 
+from cintafactory.select_options import MAX_REMOTE_SELECT_RESULTS
 
 from users.models import Role
+from diagrams.references import prepare_diagram_references
 
 from .constants import (
     DAT_PORTEUR_ROLE_SLUG,
     DAT_REQUIRED_PARTICIPANT_ROLE_LABELS,
     DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS,
 )
-from .models import DAT, DATParticipant, DATPart, DATPartEntryType, DATSubSection
+from .models import Application, DAT, DATParticipant, DATPart, DATPartEntryType, DATSubSection
+from .versioning import DATReferenceError, validate_reference
 from workflows.services import workflow_initial_state, workflow_permission_roles_for_state
 
 
@@ -102,6 +108,18 @@ def _attach_drawio_support(entry: DATPart, widget: RepeatableTableWidget) -> Non
         return
     attrs = widget.attrs or {}
     attrs["data_drawio_create_url"] = reverse("dat:schema_create_diagram", args=[dat.pk])
+    attrs["data_dat_id"] = str(dat.pk)
+    attrs["data_diagram_section_id"] = str(section.pk)
+    attrs["data_likec4_create_url"] = reverse("diagrams:likec4_create")
+    archforge_enabled = bool(
+        getattr(settings, "ARCHFORGE_INTERNAL_URL", "")
+        and getattr(settings, "ARCHFORGE_CONNECTOR_SECRET", "")
+    )
+    attrs["data_archforge_enabled"] = archforge_enabled
+    if archforge_enabled:
+        attrs["data_archforge_embed_url"] = reverse("archforge_proxy_root")
+    else:
+        attrs.pop("data_archforge_embed_url", None)
     attrs["data_drawio_section_slug"] = section.slug
     attrs["data_drawio_sub_section_slug"] = sub_section.slug
     placeholder_uuid = uuid.UUID(int=0)
@@ -131,7 +149,46 @@ def _attach_drawio_support(entry: DATPart, widget: RepeatableTableWidget) -> Non
     widget.attrs = attrs
 
 
-class DATForm(forms.ModelForm):
+class DATReferenceForm(forms.ModelForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if "application" in self.fields:
+            self.fields["application"].label_from_instance = Application.name_with_code
+        field = self.fields.get("reference")
+        if field is not None:
+            field.strip = False  # Keep the exact spelling of an unchanged legacy reference.
+            field.required = not self.instance._state.adding and bool(self.instance.reference)
+            field.help_text = (
+                "Laissez vide pour attribuer la prochaine version de cette application (001, 002…)."
+                if self.instance._state.adding else "Cette référence change uniquement sur saisie manuelle."
+            )
+
+    def clean(self):
+        cleaned = super().clean()
+        application = cleaned.get("application")
+        if application is None or "reference" not in cleaned:
+            return cleaned
+        value = cleaned["reference"]
+        original = None if self.instance._state.adding else self.instance
+        try:
+            cleaned["reference"] = validate_reference(application.pk, value, original=original)
+        except DATReferenceError as exc:
+            self.add_error("reference", exc)
+        return cleaned
+
+    def _get_validation_exclusions(self):
+        excluded = super()._get_validation_exclusions()
+        if self.instance._state.adding and not self.cleaned_data.get("reference"):
+            # The final reference only exists once the application counter is locked.
+            excluded.add("reference")
+        return excluded
+
+    class Meta:
+        model = DAT
+        fields = "__all__"
+
+
+class DATForm(DATReferenceForm):
     participant_field_prefix = "participant_"
 
     def __init__(self, *args, **kwargs):
@@ -144,19 +201,49 @@ class DATForm(forms.ModelForm):
         self._participant_field_order: List[str] = []
         self._pending_participant_assignments: Optional[Dict[str, object]] = None
         self._roles_without_users: List[str] = []
+        self._approval_role_slugs = None
         self._required_roles: Set[str] = self._determine_required_roles()
 
         if "application" in self.fields:
-            refresh_url = reverse_lazy("dat:application_options")
+            application_field = self.fields["application"]
+            application_field.widget.attrs.update(
+                {
+                    "class": "browser-default",
+                    "data-application-picker": "true",
+                    "data-remote-select-url": reverse("dat:application_options"),
+                    "data-remote-select-limit": str(MAX_REMOTE_SELECT_RESULTS),
+                    "data-remote-select-placeholder": "Rechercher une application (code ou nom)",
+                    "data-remote-select-lazy": "true",
+                }
+            )
+
+            raw_application = (
+                self.data.get(self.add_prefix("application"))
+                if self.is_bound
+                else self.initial.get("application", getattr(self.instance, "application_id", None))
+            )
+            if hasattr(raw_application, "pk"):
+                raw_application = raw_application.pk
+            selected_application = None
+            if raw_application:
+                try:
+                    selected_application = application_field.queryset.filter(pk=raw_application).first()
+                except (TypeError, ValueError, ValidationError):
+                    selected_application = None
+
+            application_choices = []
+            if application_field.empty_label is not None:
+                application_choices.append(("", application_field.empty_label))
+            if selected_application is not None:
+                application_choices.append(
+                    (selected_application.pk, application_field.label_from_instance(selected_application))
+                )
+            application_field.choices = application_choices
             self.fields["application"].help_text = mark_safe(
                 '<div class="application-field-actions">'
                 '<a class="btn waves-effect waves-light cinta-btn-primary" '
                 'href="/dat/manage/applications/crud/add/" target="_blank" rel="noopener">'
-                '<i class="material-icons left" aria-hidden="true">add_circle</i>Creer une application</a>'
-                f'<button type="button" '
-                f'class="btn waves-effect waves-light cinta-btn-primary application-refresh-btn" '
-                f'data-refresh-url="{refresh_url}">'
-                '<i class="material-icons left" aria-hidden="true">refresh</i>Actualiser la liste</button>'
+                '<i class="material-icons left" aria-hidden="true">add_circle</i>Créer une application</a>'
                 "</div>"
             )
 
@@ -195,6 +282,10 @@ class DATForm(forms.ModelForm):
         return f"{cls.participant_field_prefix}{safe_slug}"
 
     def _determine_required_roles(self) -> Set[str]:
+        from workflows.graph_config import participant_role_slugs
+        self._approval_role_slugs = participant_role_slugs(self.instance)
+        if self._approval_role_slugs is not None:
+            return {DAT_PORTEUR_ROLE_SLUG}
         current_status = getattr(self.instance, "status", None)
         if not current_status:
             current_status = workflow_initial_state()
@@ -204,17 +295,18 @@ class DATForm(forms.ModelForm):
 
     def _initialise_participant_fields(self) -> None:
         UserModel = get_user_model()
-        roles = Role.objects.filter(slug__in=DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS)
+        role_slugs = tuple(dict.fromkeys((*DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS, *(self._approval_role_slugs or ()))))
+        roles = Role.objects.filter(slug__in=role_slugs)
         role_map = {role.slug: role for role in roles}
 
         existing_participants: Dict[str, DATParticipant] = {}
         if self.instance.pk:
             for participant in self.instance.participants.select_related("role", "user"):
                 role = participant.role
-                if role and role.slug in DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS:
+                if role and role.slug in role_slugs:
                     existing_participants.setdefault(role.slug, participant)
 
-        for slug in DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS:
+        for slug in role_slugs:
             field_name = self.participant_field_name(slug)
             role = role_map.get(slug)
             label = role.name if role else DAT_REQUIRED_PARTICIPANT_ROLE_LABELS.get(slug, slug)
@@ -333,6 +425,7 @@ class DATForm(forms.ModelForm):
                 assignments[slug] = user
         return assignments
 
+    @transaction.atomic
     def save(self, commit=True):
         instance = super().save(commit=False)
         assignments = self._collect_participant_assignments()
@@ -368,6 +461,11 @@ class DATForm(forms.ModelForm):
             self._pending_participant_assignments = None
 
     def _save_participants(self, instance: DAT, assignments: Dict[str, object]) -> None:
+        from workflows.graph_engine import content_mutation
+        with content_mutation(instance.pk, allow_terminal_metadata=True):
+            self._save_dat_roles(instance, assignments)
+
+    def _save_dat_roles(self, instance: DAT, assignments: Dict[str, object]) -> None:
         if not assignments:
             return
 
@@ -392,14 +490,15 @@ class DATForm(forms.ModelForm):
 
         removable_slugs = set(existing_participants) - set(assignments)
         if removable_slugs:
-            instance.participants.filter(role__slug__in=removable_slugs).delete()
+            for participant in instance.participants.filter(role__slug__in=removable_slugs):
+                participant.delete()
 
     class Meta:
         model = DAT
         fields = [
+            "application",
             "reference",
             "title",
-            "application",
             "description",
             "status",
             "owner",
@@ -509,17 +608,19 @@ class DATSubSectionForm(forms.Form):
     Form that exposes entries for a single DAT sub-section.
     """
 
-    def __init__(self, sub_section: DATSubSection, *args, user=None, **kwargs):
+    def __init__(self, sub_section: DATSubSection, *args, user=None, proposed_values=None, **kwargs):
         self.sub_section = sub_section
         self.user = user
         self.entries: list[dict[str, object]] = []
         super().__init__(*args, **kwargs)
         parts = sub_section.parts.order_by("order", "id")
+        if proposed_values is not None:
+            parts = parts.filter(pk__in=proposed_values)
         for part in parts:
             field_name = part.form_field_name()
             field = build_dat_part_field(part)
             self.fields[field_name] = field
-            initial_value = part.initial_value()
+            initial_value = part.initial_value() if proposed_values is None else proposed_values[str(part.pk)]
             if initial_value is not None:
                 self.initial[field_name] = initial_value
             self.entries.append(
@@ -538,17 +639,41 @@ class DATSubSectionForm(forms.Form):
                 "field_name": field_name,
             }
 
+    def clean(self):
+        cleaned = super().clean()
+        for entry_info in self.entries:
+            name = entry_info["field_name"]
+            if name not in cleaned:
+                continue
+            entry = entry_info["entry"]
+            try:
+                prepare_diagram_references(entry, entry.prepare_value(cleaned[name]), self.user)
+            except forms.ValidationError as exc:
+                self.add_error(name, exc)
+        return cleaned
+
     def save(self):
+        from workflows.graph_engine import content_mutation
+        with content_mutation(self.sub_section.section.dat_id):
+            return self._save_entries()
+
+    @transaction.atomic
+    def _save_entries(self):
         if not self.is_valid():
             raise ValueError("Cannot save an invalid form.")
         changes: dict[str, dict[str, str]] = {}
+        # Revalidate the entire submission before attaching or reading any source.
+        pending = []
         for entry_info in self.entries:
             entry = entry_info["entry"]
-            field_name = entry_info["field_name"]
-            if field_name not in self.cleaned_data:
-                continue
-            new_value = self.cleaned_data[field_name]
-            prepared = entry.prepare_value(new_value)
+            name = entry_info["field_name"]
+            if name in self.cleaned_data:
+                prepared = entry.prepare_value(self.cleaned_data[name])
+                prepare_diagram_references(entry, prepared, self.user)
+                pending.append((entry, prepared))
+        copies = {}
+        for entry, prepared in pending:
+            prepared = prepare_diagram_references(entry, prepared, self.user, attach=True, copies=copies)
             if prepared == entry.value:
                 continue
             before_display = entry.render_value(entry.value)
@@ -570,7 +695,8 @@ class DATImportForm(forms.Form):
     data_file = forms.FileField(label="Fichier JSON du DAT")
     reference_override = forms.CharField(
         label="Référence du DAT",
-        help_text="Inséré la référence du nouveau DAT",
+        help_text="Laissez vide pour utiliser la référence du fichier. Si elle est absente, la version est attribuée automatiquement.",
+        max_length=DAT._meta.get_field("reference").max_length,
         required=False,
         widget=forms.TextInput(attrs={"class": "validate"}),
     )
@@ -592,16 +718,6 @@ class DATImportForm(forms.Form):
         self.cleaned_data["payload"] = payload
         uploaded.seek(0)
         return uploaded
-
-    def clean_reference_override(self):
-        reference = (self.cleaned_data.get("reference_override") or "").strip()
-        if not reference:
-            return ""
-        if DAT.objects.filter(reference=reference).exists():
-            raise forms.ValidationError(
-                f"Un DAT avec la référence « {reference} » existe déjà. Merci d'en saisir une autre."
-            )
-        return reference
 
     @property
     def payload(self):

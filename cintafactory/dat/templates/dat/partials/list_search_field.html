@@ -1,0 +1,8 @@
+<div class="dat-list__search">
+  <label for="{{ input_id }}">{{ label }}</label>
+  <div class="dat-list__search-control topbar-search__form">
+    <i class="material-icons topbar-search__icon" aria-hidden="true">search</i>
+    <input id="{{ input_id }}" type="search" name="q" autocomplete="off"
+           placeholder="{{ placeholder }}" value="{{ search_query|default_if_none:'' }}">
+  </div>
+</div>

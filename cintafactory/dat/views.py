@@ -22,7 +22,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Count, F, Prefetch, Q
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, Subquery
 from django.db.models.functions import TruncMonth
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.utils import timezone
@@ -40,8 +40,12 @@ from material import Fieldset, Layout, Row
 from material.frontend.registry import modules as module_registry
 from material.frontend.views import CreateModelView, DetailModelView, ListModelView, ModelViewSet, UpdateModelView
 
-from diagrams.models import DrawIODiagram
+from diagrams.access import get_dat_diagram
+from diagrams.likec4_scope import refresh_revision, scope_headers
+from diagrams.models import DrawIODiagram, LikeC4Diagram
+from diagrams.references import iter_diagram_references
 from diagrams.validation import sanitize_diagram_title
+from cintafactory.french_messages import FrenchCreateMessageMixin, FrenchDeleteView, FrenchUpdateMessageMixin
 from cintafactory.url_safety import is_http_url
 from cintafactory.pagination import PaginatedMaterialListMixin, PaginatedModelViewSetMixin
 from cintafactory.select_options import MAX_REMOTE_SELECT_RESULTS, normalize_remote_select_query
@@ -59,7 +63,13 @@ from .constants import (
     DAT_REQUIRED_PARTICIPANT_ROLE_LABELS,
     DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS,
 )
-from .drawio_parser import BRIQUE_COLUMNS, FLUX_COLUMNS, dedupe_architecture_rows, parse_architecture_diagram
+from .drawio_parser import (
+    BRIQUE_COLUMNS,
+    FLUX_COLUMNS,
+    MultifluxExpansionLimitExceeded,
+    dedupe_architecture_rows,
+    parse_architecture_diagram,
+)
 from .export_access import (
     ExportAccessConflict,
     ExportAccessPermissionDenied,
@@ -71,6 +81,7 @@ from .export_access import (
 )
 from .exporters import get_dat_export_model_builder
 from .forms import DATForm, DATImportForm, DATSubSectionForm
+from .versioning import DATReferenceError
 from .importers import DATImportError, DATImportService
 from .models import (
     Application,
@@ -96,17 +107,23 @@ from .models import (
 from .pdf import generate_dat_pdf
 from .permissions import (
     filter_dat_queryset_for_user,
+    user_can_change_dat,
+    user_can_create_dat_entities,
+    user_can_manage_dat,
     user_can_update_section_status,
     user_is_dat_admin,
     user_is_dat_admin_for_dat,
 )
+from .section_status_summary import build_dat_list_section_statuses
 from .sections import (
     SECTION_STATUS_BLOCKED_VALUE,
     SECTION_STATUS_DEFAULT,
     SECTION_STATUS_ENTRY_KEY,
     SECTION_STATUS_VALIDATED_VALUE,
+    index_section_status_rows,
     section_has_attachments,
     section_has_status,
+    section_value_is_filled,
     sync_dat_sections_if_needed,
 )
 from .search import (
@@ -116,6 +133,7 @@ from .search import (
     TopbarSearchService,
     _to_bool,
 )
+from .search_filters import SEARCH_FILTER_OPTIONS_LIMIT, SearchPageFilterForm
 from .tasks import schedule_dat_pdf_generation
 from .utils import (
     dat_pdf_export_exists,
@@ -129,10 +147,12 @@ from .utils import (
 from workflows.notifications import create_user_notification
 from workflows.exceptions import WorkflowPermissionDenied, WorkflowTransitionUnavailable
 from workflows.services import (
+    ensure_workflow_instance,
     transition_workflow,
     workflow_can,
     workflow_has_capability,
     workflow_state_label,
+    workflow_state_metadata,
     workflow_state_permission_roles,
     workflow_states,
 )
@@ -141,7 +161,8 @@ from cintafactory.notifications.external import ExternalNotificationEvent, dispa
 
 logger = logging.getLogger(__name__)
 
-PORTEUR_ROLE_SLUG = DAT_PORTEUR_ROLE_SLUG
+MY_APPLICATION_OPTIONS_LIMIT = 20
+
 VALIDATION_STATUS_LABELS = {
     DATStatus.EN_ATTENTE_DE_REVUE.label,
     DATStatus.RESERVE.label,
@@ -177,6 +198,7 @@ def _dispatch_section_status_notification(
         user_display=format_user_display(actor),
         dat_id=str(getattr(dat, "pk", "")),
         dat_reference=getattr(dat, "reference", None),
+        dat_display_reference=dat.display_reference(),
         dat_title=getattr(dat, "title", None),
         dat_status=getattr(dat, "status", None),
         target_url=target_url,
@@ -252,26 +274,35 @@ class ApplicationListView(ModuleAwareListView):
         return context
 
 
+def get_list_search_query(request):
+    raw_query = request.GET.get("q", "")
+    query = raw_query.strip()
+    if 0 < len(query) < 3:
+        return raw_query, "", True
+    return raw_query, query, False
+
+
 class MyApplicationListView(ModuleContextMixin, LoginRequiredMixin, ListView):
     model = Application
     template_name = "dat/my_application_list.html"
     context_object_name = "object_list"
 
     def get_queryset(self):
-        user = self.request.user
-        if user is None or not getattr(user, "is_authenticated", False):
-            return Application.objects.none()
-        dat_queryset = (
-            DAT.objects.filter(
-                Q(owner=user)
-                | Q(participants__user=user)
-                | Q(participants__user__business_group__responsible=user)
-            )
-            .distinct()
+        self.raw_search_query, self.search_query, self.search_too_short = get_list_search_query(self.request)
+        visible_dats = filter_dat_queryset_for_user(DAT.objects.all(), self.request.user).order_by()
+        latest_dat = (
+            visible_dats.filter(application_id=OuterRef("pk"))
+            .order_by("-created_at", "-pk")
         )
         return (
-            Application.objects.filter(pk__in=dat_queryset.values("application_id"))
+            visible_application_queryset(self.request.user, query=self.search_query)
             .select_related("business_direction")
+            .annotate(
+                dat_count=Count("dats", filter=Q(dats__in=visible_dats), distinct=True),
+                last_dat_reference=Subquery(latest_dat.values("reference")[:1]),
+                last_dat_created_at=Subquery(latest_dat.values("created_at")[:1]),
+                last_dat_status=Subquery(latest_dat.values("status")[:1]),
+            )
             .order_by("name")
         )
 
@@ -283,7 +314,11 @@ class MyApplicationListView(ModuleContextMixin, LoginRequiredMixin, ListView):
             context["object_list"] = object_list
         total_applications = len(object_list) if isinstance(object_list, list) else object_list.count()
         context["total_applications"] = total_applications
+        context["can_create_application"] = user_can_create_dat_entities(self.request.user)
         context["can_manage_applications"] = user_can_manage_dat(self.request.user)
+        context["search_query"] = self.raw_search_query
+        context["search_too_short"] = self.search_too_short
+        context["has_search"] = bool(self.search_query)
         return context
 
 
@@ -294,6 +329,13 @@ def user_can_review_dat(dat: DAT, user) -> bool:
         workflow_can(dat, event, user)
         for event in ("approve", "reject", "request_changes")
     )
+
+
+def _user_ids_match(left: object, right: object) -> bool:
+    """Compare IDs read from JSON payloads with model IDs without type drift."""
+    if left in (None, "") or right in (None, ""):
+        return False
+    return str(left) == str(right)
 
 
 def refresh_dat_status(
@@ -307,38 +349,26 @@ def refresh_dat_status(
     """
     Synchronise the DAT status with the completion state of its sections.
     """
-    if workflow_has_capability(dat, "terminal"):
-        return False
-
-    computed_status_map = status_map
-    if computed_status_map is None or status_choices is None:
-        computed_status_map, status_choices = build_section_status_map(dat)
-
-    result = transition_workflow(
-        dat,
-        "sections_changed",
-        actor,
-        context={
-            "status_map": computed_status_map,
-            "status_choices": status_choices,
-            "force_in_progress": force_in_progress,
-        },
-        metadata={"trigger": "section_status_update"},
-        strict=False,
-    )
-    return result.changed
+    # Approval state is derived by model-write tracking, never by legacy flags.
+    from workflows.graph_engine import reconcile_graph
+    before = dat.status
+    reconcile_graph(dat, actor=actor)
+    dat.refresh_from_db(fields=["status"])
+    return before != dat.status
 
 
 def build_participant_overview(dat: DAT):
+    from workflows.graph_config import participant_role_slugs
+    role_slugs = tuple(dict.fromkeys((*DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS, *(participant_role_slugs(dat) or ()))) )
     participant_map = {}
     for participant in dat.participants.all():
         role = getattr(participant, "role", None)
-        if role and role.slug in DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS:
+        if role and role.slug in role_slugs:
             participant_map.setdefault(role.slug, participant)
 
     required_roles = set(workflow_state_permission_roles(dat))
     overview = []
-    for slug in DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS:
+    for slug in role_slugs:
         participant = participant_map.get(slug)
         if participant and participant.role:
             role_label = participant.role.name
@@ -551,6 +581,21 @@ def _infer_section_responsible_user(section: DATSection, participants: list[DATP
     return None
 
 
+def _load_section_assignment_users(sections: list[DATSection]):
+    eligible_role_ids = {
+        role.pk
+        for section in sections
+        for role in section.allowed_roles.all()
+    }
+    return list(
+        get_user_model().objects.filter(
+            Q(role_id__in=eligible_role_ids)
+            | Q(role__slug__in=SECTION_FORCED_RESPONSIBLE_ROLE_SLUGS.values()),
+            is_active=True,
+        ).select_related("role")
+    )
+
+
 def build_section_responsible_editor(dat: DAT, user):
     section_qs = dat.sections.select_related("metadata").prefetch_related("allowed_roles").order_by("order", "id")
     sections = list(section_qs)
@@ -577,6 +622,7 @@ def build_section_responsible_editor(dat: DAT, user):
             assigned_map[section_slug] = assigned
     use_inferred_fallback = not bool(assigned_map)
 
+    directory_users = None
     rows = []
     for section in sections:
         forced_role_slug = SECTION_FORCED_RESPONSIBLE_ROLE_SLUGS.get(section.slug)
@@ -615,19 +661,34 @@ def build_section_responsible_editor(dat: DAT, user):
                         continue
                     seen_group_responsible_ids.add(int(responsible_id))
                     group_responsible_users.append(responsible)
+        option_users = [(participant.user, participant.role) for participant in option_participants]
+        if not option_users and not group_responsible_users:
+            # DATs without eligible participants still need a way to assign section responsibles.
+            if directory_users is None:
+                directory_users = _load_section_assignment_users(sections)
+            for candidate in directory_users:
+                candidate_role = candidate.role
+                if forced_role_slug:
+                    if candidate_role.slug != forced_role_slug:
+                        continue
+                elif candidate.role_id not in allowed_role_ids or (
+                    section.slug == "informations-generales" and candidate_role.slug == "architecte-referent"
+                ):
+                    continue
+                option_users.append((candidate, candidate_role))
+
         dedup_options = []
         seen_user_ids: set[int] = set()
-        for participant in option_participants:
-            user = getattr(participant, "user", None)
-            user_id = getattr(user, "id", None)
+        for option_user, option_role in option_users:
+            user_id = getattr(option_user, "id", None)
             if not user_id or int(user_id) in seen_user_ids:
                 continue
             seen_user_ids.add(int(user_id))
             dedup_options.append(
                 {
                     "id": str(user_id),
-                    "label": format_user_display(user),
-                    "role_label": getattr(getattr(participant, "role", None), "name", ""),
+                    "label": format_user_display(option_user),
+                    "role_label": getattr(option_role, "name", ""),
                 }
             )
         for manager in group_responsible_users:
@@ -725,25 +786,32 @@ def build_section_participant_editor(dat: DAT, user):
     current_user_id = getattr(user, "id", None)
     can_edit_any = user_is_dat_admin_for_dat(dat, user)
 
+    directory_users = None
     rows = []
     for section in sections:
-        allowed_role_ids = set(section.allowed_roles.values_list("pk", flat=True))
-        if not allowed_role_ids:
+        allowed_roles = list(section.allowed_roles.all())
+        if not allowed_roles:
             continue
         forced_role_slug = SECTION_FORCED_RESPONSIBLE_ROLE_SLUGS.get(section.slug)
+        participant_role_ids = {role.pk for role in allowed_roles if role.slug != forced_role_slug}
         option_participants: list[DATParticipant] = []
-        for role_id in sorted(allowed_role_ids):
+        for role_id in sorted(participant_role_ids):
             for participant in participants_by_role_id.get(int(role_id), []):
-                role_slug = getattr(getattr(participant, "role", None), "slug", "")
-                if forced_role_slug and role_slug == forced_role_slug:
-                    continue
                 if getattr(participant, "user", None) is None:
                     continue
                 option_participants.append(participant)
+        option_users = [(participant.user, participant.role) for participant in option_participants]
+        if not option_users:
+            if directory_users is None:
+                directory_users = _load_section_assignment_users(sections)
+            option_users = [
+                (candidate, candidate.role)
+                for candidate in directory_users
+                if candidate.role_id in participant_role_ids
+            ]
         dedup_options = []
         seen_user_ids: set[int] = set()
-        for participant in option_participants:
-            option_user = getattr(participant, "user", None)
+        for option_user, option_role in option_users:
             option_user_id = getattr(option_user, "id", None)
             if not option_user_id or int(option_user_id) in seen_user_ids:
                 continue
@@ -752,7 +820,7 @@ def build_section_participant_editor(dat: DAT, user):
                 {
                     "id": str(option_user_id),
                     "label": format_user_display(option_user),
-                    "role_label": getattr(getattr(participant, "role", None), "name", ""),
+                    "role_label": getattr(option_role, "name", ""),
                 }
             )
 
@@ -861,7 +929,9 @@ def build_dat_admin_editor(dat: DAT, user):
 
 
 def build_dat_overview_context(dat: DAT, user):
+    from workflows.graph_engine import graph_context
     return {
+        "approval_graph": graph_context(dat, user),
         "dat": dat,
         "participant_overview": build_participant_overview(dat),
         "current_responsibles": get_current_responsibles(dat),
@@ -1035,24 +1105,7 @@ def build_section_status_map(dat: DAT, sections_list: list[DATSection] | None = 
         raw_rows = status_part.value if status_part else []
     except Exception:
         raw_rows = []
-    if not isinstance(raw_rows, list):
-        raw_rows = []
-    existing_by_slug: dict[str, dict] = {}
-    existing_by_title: dict[str, dict] = {}
-    stale_rows = False
-    for row in raw_rows:
-        if not isinstance(row, dict):
-            stale_rows = True
-            continue
-        slug = row.get("section_slug")
-        if slug not in (None, ""):
-            existing_by_slug[str(slug)] = row
-            continue
-        label = row.get("section")
-        if label not in (None, ""):
-            existing_by_title[str(label)] = row
-            continue
-        stale_rows = True
+    existing_by_slug, existing_by_title, stale_rows = index_section_status_rows(raw_rows)
     status_map: dict[str, dict[str, object]] = {}
     updated_rows: list[dict[str, object]] = []
     dirty = stale_rows
@@ -1146,6 +1199,17 @@ def build_workflow_node_statuses(
     status_map: dict[str, dict] | None = None,
     workflow_template: dict | None = None,
 ) -> dict[str, dict[str, str]]:
+    from workflows.services import ensure_workflow_instance
+    if isinstance(dat, DAT):
+        workflow_instance = ensure_workflow_instance(dat)
+        if workflow_instance.definition_version.specification.get("schema_version") == 2:
+            from workflows.graph_engine import reconcile_graph
+            if workflow_instance.data.get("archived"):
+                attempts = {item.node_id: item for item in workflow_instance.node_attempts.filter(is_current=True)}
+            else:
+                attempts = reconcile_graph(dat, instance=workflow_instance)
+            tones = {"completed": ("validated", "check_circle"), "ready": ("review", "rate_review"), "rejected": ("blocked", "block")}
+            return {node_id: {"scope": "workflow", "tone": tones.get(attempt.status, ("unknown", "pending"))[0], "icon": tones.get(attempt.status, ("unknown", "pending"))[1], "message": "", "message_kind": ""} for node_id, attempt in attempts.items()}
     if status_map is None:
         status_map, _ = build_section_status_map(dat)
 
@@ -1220,12 +1284,41 @@ def build_workflow_node_statuses(
     return node_statuses
 
 
+def section_lock_message(dat: DAT | None) -> str:
+    """Explain why section content is read-only using the pinned workflow state."""
+    if dat is None:
+        return ""
+
+    from workflows.graph_engine import is_graph
+
+    try:
+        instance = ensure_workflow_instance(dat)
+    except AttributeError:
+        return ""
+    if not is_graph(instance):
+        if instance.current_state == DATStatus.VALIDER:
+            return "Le DAT est validé ; son ancienne version du workflow est archivée."
+        if instance.current_state == DATStatus.REFUSE:
+            return "Le DAT est refusé ; son ancienne version du workflow est archivée."
+        return "Cette ancienne version du workflow est archivée ; ce DAT est en lecture seule."
+
+    metadata = workflow_state_metadata(dat)
+    capabilities = set(metadata.get("capabilities") or ())
+    if "approved" in capabilities:
+        return "Le DAT est validé et n'est plus modifiable."
+    if "rejected" in capabilities:
+        return "Le DAT est refusé et n'est plus modifiable."
+    if "terminal" in capabilities:
+        return "Le DAT est clôturé et n'est plus modifiable."
+    if instance.data.get("archived"):
+        return "Ce DAT est archivé et n'est plus modifiable."
+    return ""
+
+
 def section_is_locked(status_info: dict | None, *, dat: DAT | None = None) -> bool:
-    if dat is not None:
-        if workflow_has_capability(dat, "terminal"):
-            return True
+    if dat is None:
         return False
-    return False
+    return workflow_has_capability(dat, "terminal") or bool(section_lock_message(dat))
 
 
 def build_section_payload(
@@ -1291,6 +1384,9 @@ def build_section_payload(
         return False
 
     sync_dat_sections_if_needed(dat)
+    from workflows.graph_engine import is_graph
+    from workflows.services import ensure_workflow_instance
+    graph_approvals = is_graph(ensure_workflow_instance(dat))
     sections_payload = []
     entry_prefetch = Prefetch(
         "entries",
@@ -1325,6 +1421,7 @@ def build_section_payload(
     else:
         status_map, status_choices = section_status_map, section_status_choices
     default_status_value = _default_status_value(status_choices)
+    lock_message = section_lock_message(dat)
     entry_value_map: dict[str, object] = {}
     for section in sections_list:
         for sub_section in section.sub_sections.all():
@@ -1376,11 +1473,9 @@ def build_section_payload(
             section.slug,
             {"has_status": False, "value": None, "label": None, "commentaire": ""},
         )
-        is_locked = section_is_locked(section_status, dat=dat)
+        is_locked = bool(lock_message)
         section_can_edit = False if section.slug == "validation" else section.can_user_edit(user)
-        if workflow_has_capability(dat, "terminal"):
-            section_can_edit = False
-        elif is_locked:
+        if is_locked:
             section_can_edit = False
         attachments_enabled = section_has_attachments(section.slug)
         attachments = list(section.attachments.all()) if attachments_enabled else []
@@ -1402,7 +1497,7 @@ def build_section_payload(
             for target in validation_targets:
                 if not section_has_status(target.slug):
                     continue
-                if workflow_has_capability(dat, "terminal"):
+                if is_locked:
                     continue
                 if target.can_user_edit(user):
                     validation_allowed_sections[target.slug] = True
@@ -1415,14 +1510,14 @@ def build_section_payload(
                 for target in validation_targets:
                     if not section_has_status(target.slug):
                         continue
-                    if workflow_has_capability(dat, "terminal"):
+                    if is_locked:
                         continue
                     if not target.can_user_edit(user):
                         continue
                     info = status_map.get(target.slug) or {}
                     reserve_message = str(info.get("reserve_message") or "").strip()
                     reserve_by_id = info.get("reserve_by_id")
-                    if reserve_message and reserve_by_id == user_id:
+                    if reserve_message and _user_ids_match(reserve_by_id, user_id):
                         validation_reserve_clear_allowed_sections[target.slug] = True
                     elif not reserve_message:
                         validation_reserve_allowed_sections[target.slug] = True
@@ -1494,13 +1589,14 @@ def build_section_payload(
                 "attachments_enabled": attachments_enabled,
                 "attachments": attachments,
                 "attachments_can_upload": bool(section_can_edit and attachments_enabled),
-                "has_status": bool(section_status.get("has_status")),
+                "has_status": bool(section_status.get("has_status")) and not graph_approvals,
                 "status": section_status,
                 "status_locked": is_locked,
+                "status_lock_message": lock_message,
                 "can_update_status": bool(
-                    section_status.get("has_status")
+                    not graph_approvals and section_status.get("has_status")
                     and user_can_update_section_status(dat, section, user)
-                    and not workflow_has_capability(dat, "terminal")
+                    and not is_locked
                 ),
                 "validation_allowed_sections": validation_allowed_sections,
                 "validation_reserve_allowed_sections": validation_reserve_allowed_sections,
@@ -1518,6 +1614,213 @@ def build_section_payload(
     return sections_payload
 
 
+def build_validation_section_rows(
+    dat: DAT,
+    user,
+    status_map: dict[str, dict],
+    history_entries: list,
+    reserve_history_entries: list,
+    *,
+    is_terminal: bool = False,
+) -> list[dict[str, object]]:
+    entry_prefetch = Prefetch(
+        "entries",
+        queryset=DATPartEntry.objects.select_related("payload").order_by("-updated_at", "-id"),
+    )
+    part_prefetch = Prefetch(
+        "parts",
+        queryset=DATPart.objects.order_by("order", "id").prefetch_related(entry_prefetch),
+    )
+    sub_section_prefetch = Prefetch(
+        "sub_sections",
+        queryset=DATSubSection.objects.order_by("order", "id").prefetch_related(part_prefetch),
+    )
+    sections = list(
+        dat.sections.exclude(metadata__slug="validation")
+        .select_related(
+            "metadata",
+            "responsible_assignment__user",
+            "participant_assignment__user",
+        )
+        .prefetch_related("allowed_roles", sub_section_prefetch)
+        .order_by("order", "id")
+    )
+    participants = list(
+        dat.participants.select_related("role", "user__business_group__responsible")
+    )
+    for section in sections:
+        section._allowed_role_ids_cache = {role.pk for role in section.allowed_roles.all()}
+    responsible_users = _build_section_responsible_user_map(dat, sections, participants)
+
+    latest_activity_by_section: dict[str, object] = {}
+    for entry in history_entries:
+        details = entry.details if isinstance(entry.details, dict) else {}
+        section_details = details.get("section")
+        slug = section_details.get("slug") if isinstance(section_details, dict) else None
+        if slug:
+            key = str(slug)
+            current_activity = latest_activity_by_section.get(key)
+            if current_activity is None or entry.performed_at > current_activity:
+                latest_activity_by_section[key] = entry.performed_at
+    for entry in reserve_history_entries:
+        slug = getattr(entry, "section_slug", "")
+        if slug:
+            key = str(slug)
+            current_activity = latest_activity_by_section.get(key)
+            if current_activity is None or entry.reserved_at > current_activity:
+                latest_activity_by_section[key] = entry.reserved_at
+
+    rows = []
+    user_id = getattr(user, "pk", None)
+    for section in sections:
+        if not section_has_status(section.slug):
+            continue
+
+        parts = [
+            part
+            for sub_section in section.sub_sections.all()
+            for part in sub_section.parts.all()
+        ]
+        required_parts = [part for part in parts if part.required]
+        measured_parts = required_parts or parts
+        filled_count = sum(section_value_is_filled(part.value) for part in measured_parts)
+        progress = round((filled_count / len(measured_parts)) * 100) if measured_parts else None
+        progress_basis = "champs obligatoires" if required_parts else "champs renseignés"
+        progress_detail = (
+            f"{filled_count}/{len(measured_parts)} {progress_basis}"
+            if measured_parts
+            else "Aucun champ configuré"
+        )
+
+        info = status_map.get(section.slug) or {}
+        status_value = info.get("value")
+        if status_value == SECTION_STATUS_VALIDATED_VALUE:
+            status_tone = "validated"
+        elif status_value == SECTION_STATUS_BLOCKED_VALUE:
+            status_tone = "blocked"
+        elif info.get("has_status"):
+            status_tone = "in-progress"
+        else:
+            status_tone = "neutral"
+
+        section_responsible = responsible_users.get(section.slug)
+        responsible_status_value = info.get("responsable_value")
+        reserve_message = str(info.get("reserve_message") or "").strip()
+        can_manage_section = bool(
+            not is_terminal and not section_is_locked(None, dat=dat) and section.can_user_edit(user)
+        )
+        latest_candidates = [section.updated_at, latest_activity_by_section.get(section.slug)]
+        for part in parts:
+            latest_entry = part._get_current_entry()
+            if latest_entry is not None:
+                latest_candidates.append(latest_entry.updated_at)
+        latest_activity = max((value for value in latest_candidates if value is not None), default=None)
+
+        rows.append(
+            {
+                "slug": section.slug,
+                "title": section.title or section.slug,
+                "status_value": status_value,
+                "status_label": info.get("label") or "Non renseigné",
+                "status_tone": status_tone,
+                "validated_value": SECTION_STATUS_VALIDATED_VALUE,
+                "responsible_status_value": responsible_status_value,
+                "responsible_status_label": info.get("responsable_label"),
+                "responsible_display": format_user_display(section_responsible) or "Non affecté",
+                "progress": progress,
+                "progress_detail": progress_detail,
+                "last_activity": latest_activity,
+                "comment": str(info.get("commentaire") or "").strip(),
+                "reserve_message": reserve_message,
+                "reserve_by_display": str(info.get("reserve_by_display") or "").strip(),
+                "can_validate_responsible": bool(
+                    can_manage_section
+                    and status_value == SECTION_STATUS_VALIDATED_VALUE
+                    and responsible_status_value != SECTION_STATUS_VALIDATED_VALUE
+                ),
+                "can_create_reserve": bool(can_manage_section and not reserve_message),
+                "can_clear_reserve": bool(
+                    can_manage_section
+                    and reserve_message
+                    and user_id is not None
+                    and str(info.get("reserve_by_id")) == str(user_id)
+                ),
+            }
+        )
+    return rows
+
+
+def build_validation_workflow_steps(
+    workflow_template: dict,
+    workflow_node_statuses: dict[str, dict],
+    section_status_map: dict[str, dict],
+    *,
+    dat_status_label: str = "",
+) -> list[dict[str, object]]:
+    steps = []
+    for node in (workflow_template or {}).get("nodes") or ():
+        if not isinstance(node, dict):
+            continue
+        node_id = str(node.get("id") or "")
+        scope = str(node.get("scope") or "display")
+        status = workflow_node_statuses.get(node_id) or {}
+        tone = str(status.get("tone") or "unknown")
+        section_info = section_status_map.get(str(node.get("section") or "")) or {}
+
+        if scope == "workflow":
+            if tone == "validated":
+                state_label = "Validé"
+            elif tone == "blocked":
+                state_label = dat_status_label or "Clôturé"
+            elif tone == "review":
+                state_label = "En attente de revue"
+            else:
+                state_label = "À venir"
+        elif scope == "section":
+            state_label = section_info.get("label") or {
+                "validated": "Validée",
+                "blocked": "Bloquée",
+                "in_progress": "En cours",
+            }.get(tone, "À venir")
+        else:
+            state_label = "Étape"
+
+        steps.append(
+            {
+                "id": node_id,
+                "title": str(node.get("title") or node_id),
+                "description": str(status.get("message") or node.get("content") or ""),
+                "scope": scope,
+                "tone": tone,
+                "state_label": state_label,
+                "is_current": scope == "workflow" and tone == "review",
+            }
+        )
+    return steps
+
+
+def build_validation_traceability_entries(history_entries: list, reserve_history_entries: list):
+    entries = [
+        {
+            "kind": "history",
+            "entry": entry,
+            "timestamp": entry.performed_at,
+            "actor": entry.actor_name(),
+        }
+        for entry in history_entries
+    ]
+    entries.extend(
+        {
+            "kind": "reserve",
+            "entry": entry,
+            "timestamp": entry.reserved_at,
+            "actor": entry.actor_name(),
+        }
+        for entry in reserve_history_entries
+    )
+    return sorted(entries, key=lambda item: (item["timestamp"], str(item["entry"].pk)), reverse=True)
+
+
 def render_sub_section_snippet(dat: DAT, user, section_slug: str, sub_section_slug: str) -> str:
     payload = build_section_payload(dat, user, section_slug=section_slug, sub_section_slug=sub_section_slug)
     if not payload:
@@ -1533,6 +1836,7 @@ def render_sub_section_snippet(dat: DAT, user, section_slug: str, sub_section_sl
             "part": part_context,
             "container_section": section_context["section"],
             "dat": dat,
+            "subsection_card": True,
         },
     )
 
@@ -1580,7 +1884,7 @@ def render_section_attachments_snippet(
 def upload_section_attachment(request, dat_pk: int, section_slug: str):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     section = get_object_or_404(DATSection, dat=dat, metadata__slug=section_slug)
     if not section.can_user_edit(request.user):
@@ -1592,7 +1896,7 @@ def upload_section_attachment(request, dat_pk: int, section_slug: str):
             return JsonResponse(
                 {
                     "success": False,
-                    "messages": ["Les pieces jointes sont desactivees pour cette section."],
+                    "messages": ["Les pièces jointes sont désactivées pour cette section."],
                     "attachments_html": render_section_attachments_snippet(
                         request,
                         dat,
@@ -1602,7 +1906,7 @@ def upload_section_attachment(request, dat_pk: int, section_slug: str):
                     ),
                 }
             )
-        messages.error(request, "Les pieces jointes sont desactivees pour cette section.")
+        messages.error(request, "Les pièces jointes sont désactivées pour cette section.")
         return redirect(redirect_url)
     files = request.FILES.getlist("attachments")
     if not files:
@@ -1610,7 +1914,7 @@ def upload_section_attachment(request, dat_pk: int, section_slug: str):
             return JsonResponse(
                 {
                     "success": False,
-                    "messages": ["Aucun fichier selectionne."],
+                    "messages": ["Aucun fichier sélectionné."],
                     "attachments_html": render_section_attachments_snippet(
                         request,
                         dat,
@@ -1620,7 +1924,7 @@ def upload_section_attachment(request, dat_pk: int, section_slug: str):
                     ),
                 }
             )
-        messages.error(request, "Aucun fichier selectionne.")
+        messages.error(request, "Aucun fichier sélectionné.")
         return redirect(redirect_url)
     saved_count = 0
     message_list = []
@@ -1648,16 +1952,18 @@ def upload_section_attachment(request, dat_pk: int, section_slug: str):
             else:
                 messages.error(request, f"{uploaded_file.name}: {error_msg}")
         except Exception:
-            logger.exception("Erreur lors de l'upload de piece jointe (dat=%s, section=%s).", dat.pk, section.slug)
+            logger.exception("Erreur lors de l'upload de pièce jointe (dat=%s, section=%s).", dat.pk, section.slug)
             if is_ajax:
                 message_list.append(f"{uploaded_file.name}: erreur lors de l'envoi du fichier.")
             else:
                 messages.error(request, f"{uploaded_file.name}: erreur lors de l'envoi du fichier.")
     if saved_count:
+        attachment_label = "pièce jointe ajoutée" if saved_count == 1 else "pièces jointes ajoutées"
+        success_message = f"{saved_count} {attachment_label}."
         if is_ajax:
-            message_list.append(f"{saved_count} piece(s) jointe(s) ajoutee(s).")
+            message_list.append(success_message)
         else:
-            messages.success(request, f"{saved_count} piece(s) jointe(s) ajoutee(s).")
+            messages.success(request, success_message)
     if is_ajax:
         return JsonResponse(
             {
@@ -1690,7 +1996,7 @@ def download_section_attachment(request, dat_pk: int, attachment_pk: int):
         file_handle = storage.open(attachment.storage_path, "rb")
     except FileNotFoundError:
         redirect_url = f"{reverse('dat:my_detail', args=[dat.pk])}?section={attachment.section.slug}"
-        messages.error(request, "Le fichier demande est introuvable.")
+        messages.error(request, "Le fichier demandé est introuvable.")
         return redirect(redirect_url)
     download_name = build_download_filename(attachment.display_name, attachment.extension)
     response = FileResponse(
@@ -1708,7 +2014,7 @@ def download_section_attachment(request, dat_pk: int, attachment_pk: int):
 def remove_section_attachment(request, dat_pk: int, attachment_pk: int):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     attachment = get_object_or_404(
         DATSectionAttachment.objects.select_related("section__dat"),
@@ -1727,7 +2033,7 @@ def remove_section_attachment(request, dat_pk: int, attachment_pk: int):
             return JsonResponse(
                 {
                     "success": False,
-                    "messages": ["Impossible de supprimer la piece jointe."],
+                    "messages": ["Impossible de supprimer la pièce jointe."],
                     "attachments_html": render_section_attachments_snippet(
                         request,
                         dat,
@@ -1737,13 +2043,13 @@ def remove_section_attachment(request, dat_pk: int, attachment_pk: int):
                     ),
                 }
             )
-        messages.error(request, "Impossible de supprimer la piece jointe.")
+        messages.error(request, "Impossible de supprimer la pièce jointe.")
         return redirect(redirect_url)
     if is_ajax:
         return JsonResponse(
-            {
-                "success": True,
-                "messages": ["Piece jointe supprimee."],
+                {
+                    "success": True,
+                    "messages": ["Pièce jointe supprimée."],
                 "attachments_html": render_section_attachments_snippet(
                     request,
                     dat,
@@ -1753,13 +2059,15 @@ def remove_section_attachment(request, dat_pk: int, attachment_pk: int):
                 ),
             }
         )
-    messages.success(request, "Piece jointe supprimee.")
+    messages.success(request, "Pièce jointe supprimée.")
     return redirect(redirect_url)
 
 
 @login_required
 @require_POST
 def update_overview_section_responsibles(request, pk: int):
+    from workflows.graph_engine import content_mutation
+
     base_queryset = filter_dat_queryset_for_user(
         DAT.objects.prefetch_related(
             "participants__role",
@@ -1818,17 +2126,16 @@ def update_overview_section_responsibles(request, pk: int):
             messages.error(request, error_message)
         return redirect(f"{reverse('dat:my_detail', args=[dat.pk])}?section=informations-generales")
 
-    existing_assignments = {
-        assignment.section.slug: assignment
-        for assignment in dat.section_responsibles.select_related("section__metadata", "user")
-    }
-    sections_by_slug = {
-        section.slug: section
-        for section in dat.sections.select_related("metadata").all()
-    }
-
     try:
-        with transaction.atomic():
+        with transaction.atomic(), content_mutation(dat.pk, require_referent_gate=True):
+            existing_assignments = {
+                assignment.section.slug: assignment
+                for assignment in dat.section_responsibles.select_related("section__metadata", "user")
+            }
+            sections_by_slug = {
+                section.slug: section
+                for section in dat.sections.select_related("metadata").all()
+            }
             dat_admin_user_ids = set(dat.dat_admins.values_list("user_id", flat=True))
             for section_slug, target_user in cleaned_assignments.items():
                 row = section_map.get(section_slug)
@@ -2045,7 +2352,7 @@ def remove_dat_admin_from_overview(request, pk: int, user_id: str):
 def update_section_status(request, dat_pk: int, section_slug: str):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     section = get_object_or_404(DATSection, dat=dat, metadata__slug=section_slug)
     if sync_dat_sections_if_needed(dat):
@@ -2164,7 +2471,7 @@ def update_section_status(request, dat_pk: int, section_slug: str):
         target_url=redirect_url,
     )
     if new_status == validated_value and target_reserve_message and target_reserve_by_id:
-        if target_reserve_by_id != getattr(request.user, "id", None):
+        if not _user_ids_match(target_reserve_by_id, getattr(request.user, "id", None)):
             reserve_user = get_user_model().objects.filter(pk=target_reserve_by_id).first()
             if reserve_user:
                 validator_display = format_user_display(request.user)
@@ -2197,7 +2504,7 @@ def update_section_status(request, dat_pk: int, section_slug: str):
 def update_section_responsible_status(request, dat_pk: int, section_slug: str):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     section = get_object_or_404(DATSection, dat=dat, metadata__slug=section_slug)
     sync_dat_sections_if_needed(dat)
@@ -2315,7 +2622,7 @@ def update_section_responsible_status(request, dat_pk: int, section_slug: str):
 def update_section_reserve(request, dat_pk: int, section_slug: str):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     section = get_object_or_404(DATSection, dat=dat, metadata__slug=section_slug)
     sync_dat_sections_if_needed(dat)
@@ -2358,7 +2665,7 @@ def update_section_reserve(request, dat_pk: int, section_slug: str):
     current_row = existing_row_map.get(section.slug) or existing_row_map.get(section.title) or {}
     existing_reserve_message = str(current_row.get("reserve_message") or "").strip()
     existing_reserve_by_id = current_row.get("reserve_by_id")
-    if existing_reserve_message and existing_reserve_by_id != user_id:
+    if existing_reserve_message and not _user_ids_match(existing_reserve_by_id, user_id):
         raise PermissionDenied
 
     reserve_by_display = format_user_display(request.user)
@@ -2466,6 +2773,8 @@ def update_section_reserve(request, dat_pk: int, section_slug: str):
 def clear_section_reserve(request, dat_pk: int, section_slug: str):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
+    if section_is_locked(None, dat=dat):
+        raise PermissionDenied
     section = get_object_or_404(DATSection, dat=dat, metadata__slug=section_slug)
     sync_dat_sections_if_needed(dat)
     if section.slug == "validation" or not section_has_status(section.slug):
@@ -2497,7 +2806,7 @@ def clear_section_reserve(request, dat_pk: int, section_slug: str):
     current_reserve_message = str(current_row.get("reserve_message") or "").strip()
     if not section.can_user_edit(request.user):
         raise PermissionDenied
-    if reserve_by_id != getattr(request.user, "id", None):
+    if not _user_ids_match(reserve_by_id, getattr(request.user, "id", None)):
         raise PermissionDenied
 
     sections = list(dat.sections.order_by("order", "id").select_related("metadata"))
@@ -2594,27 +2903,6 @@ def submit_validation_decision(request, pk: int):
     return redirect(reverse("dat:my_detail", args=[dat.pk]))
 
 
-def user_is_porteur_demande(user):
-    is_role = getattr(user, "is_role", None)
-    return bool(callable(is_role) and is_role(PORTEUR_ROLE_SLUG))
-
-
-def user_can_create_dat_entities(user):
-    is_authenticated = getattr(user, "is_authenticated", False)
-    return bool(is_authenticated and user_is_porteur_demande(user))
-
-
-def user_can_manage_dat(user):
-    if user is None:
-        return False
-    is_role = getattr(user, "is_role", None)
-    return (
-        getattr(user, "is_superuser", False)
-        or getattr(user, "is_staff", False)
-        or (callable(is_role) and is_role("admin"))
-    )
-
-
 def user_can_progress_dat(dat: DAT, user) -> bool:
     # Manual progression is disabled; status changes are automatic or handled via the validation section.
     return False
@@ -2622,6 +2910,7 @@ def user_can_progress_dat(dat: DAT, user) -> bool:
 
 class BaseSecuredViewSet(LoginRequiredMixin, ModelViewSet):
     list_view_class = ModuleAwareListView
+    delete_view_class = FrenchDeleteView
     def has_view_permission(self, request, obj=None):
         return request.user.is_authenticated
 
@@ -2641,7 +2930,21 @@ class BaseSecuredViewSet(LoginRequiredMixin, ModelViewSet):
         return self._can_mutate(request)
 
 
-class DATCreateView(ModuleContextMixin, CreateModelView):
+class DATFormViewMixin:
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["user"] = self.request.user
+        return kwargs
+
+    def form_valid(self, form):
+        try:
+            return super().form_valid(form)
+        except DATReferenceError as exc:
+            form.add_error("reference", exc)
+            return self.form_invalid(form)
+
+
+class DATCreateView(DATFormViewMixin, ModuleContextMixin, CreateModelView):
     template_name = "dat/dat_form.html"
     success_url = reverse_lazy("dat:my_list")
 
@@ -2650,13 +2953,15 @@ class DATCreateView(ModuleContextMixin, CreateModelView):
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
 
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        kwargs["user"] = self.request.user
-        return kwargs
-
     def message_user(self):
         messages.success(self.request, "Le DAT a été créé avec succès.")
+
+    def form_invalid(self, form):
+        # Turbo may stay active after a visit from a Viewflow page, without its
+        # X-Request-Framework header. Validation errors must not return HTTP 200.
+        response = super().form_invalid(form)
+        response.status_code = 422
+        return response
 
     def get_success_url(self):
         if user_can_manage_dat(self.request.user):
@@ -2664,13 +2969,8 @@ class DATCreateView(ModuleContextMixin, CreateModelView):
         return super().get_success_url()
 
 
-class DATUpdateView(ModuleContextMixin, UpdateModelView):
+class DATUpdateView(DATFormViewMixin, FrenchUpdateMessageMixin, ModuleContextMixin, UpdateModelView):
     template_name = "dat/dat_form.html"
-
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        kwargs["user"] = self.request.user
-        return kwargs
 
 
 class DATDetailView(LoginRequiredMixin, ModuleContextMixin, DetailModelView):
@@ -2763,13 +3063,16 @@ class DATViewSet(BaseSecuredViewSet):
     def _can_add(self, request):
         return user_can_create_dat_entities(request.user)
 
-    list_display = ("reference", "title", "application", "business_direction", "status", "owner", "created_at")
-    list_display_links = ("reference",)
+    def has_change_permission(self, request, obj=None):
+        return user_can_change_dat(obj, request.user)
+
+    list_display = ("display_reference", "title", "application", "business_direction", "status", "owner", "created_at")
+    list_display_links = ("display_reference",)
     ordering = ("-created_at",)
     search_fields = ("reference", "title", "description", "application__name", "application__code", "business_direction__name")
 
     layout = Layout(
-        Fieldset("Identité", Row("reference", "title"), Row("application")),
+        Fieldset("Identité", Row("application"), Row("reference", "title")),
         Fieldset(
             "Participants",
             Row("participant_porteur_demande"),
@@ -2789,14 +3092,18 @@ class DATViewSet(BaseSecuredViewSet):
         return filter_dat_queryset_for_user(base_queryset, request.user)
 
 
-class ApplicationCreateView(ModuleContextMixin, CreateModelView):
+class ApplicationCreateView(FrenchCreateMessageMixin, ModuleContextMixin, CreateModelView):
     def dispatch(self, request, *args, **kwargs):
         if not user_can_create_dat_entities(request.user):
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
 
+    def form_valid(self, form):
+        form.instance.created_by = self.request.user
+        return super().form_valid(form)
 
-class ApplicationUpdateView(ModuleContextMixin, UpdateModelView):
+
+class ApplicationUpdateView(FrenchUpdateMessageMixin, ModuleContextMixin, UpdateModelView):
     pass
 
 
@@ -2827,13 +3134,19 @@ class ApplicationViewSet(PaginatedModelViewSetMixin, BaseSecuredViewSet):
     )
 
 
-def visible_application_queryset(user):
+def visible_application_queryset(user, *, query=""):
     visible_application_ids = (
         filter_dat_queryset_for_user(DAT.objects.all(), user)
         .order_by()
         .values("application_id")
     )
-    return Application.objects.filter(pk__in=visible_application_ids)
+    visible_applications = Q(pk__in=visible_application_ids)
+    if getattr(user, "is_authenticated", False):
+        visible_applications |= Q(created_by_id=user.pk)
+    applications = Application.objects.filter(visible_applications)
+    if query:
+        applications = applications.filter(Q(code__icontains=query) | Q(name__icontains=query))
+    return applications
 
 
 class DatList(ModuleContextMixin, LoginRequiredMixin, ListView):
@@ -2843,10 +3156,7 @@ class DatList(ModuleContextMixin, LoginRequiredMixin, ListView):
     paginate_by = 10
 
     def get_queryset(self):
-        self.raw_search_query = self.request.GET.get("q", "")
-        cleaned_query = self.raw_search_query.strip()
-        self.search_query = cleaned_query if len(cleaned_query) >= 3 else ""
-        self.search_too_short = bool(cleaned_query and not self.search_query)
+        self.raw_search_query, self.search_query, self.search_too_short = get_list_search_query(self.request)
         self.application_filter = self.request.GET.get("application", "").strip()
         try:
             self.application_filter_id = uuid.UUID(self.application_filter) if self.application_filter else None
@@ -2865,15 +3175,29 @@ class DatList(ModuleContextMixin, LoginRequiredMixin, ListView):
             )
         if self.application_filter_id:
             queryset = queryset.filter(application_id=self.application_filter_id)
+        self.show_technical_architect_assignment = self.request.user.is_role("architecte-referent")
+        if self.show_technical_architect_assignment:
+            queryset = queryset.annotate(
+                has_technical_architect=Exists(
+                    DATParticipant.objects.filter(dat_id=OuterRef("pk"), role__slug="architecte-technique")
+                ) | Exists(
+                    DATSectionParticipant.objects.filter(
+                        dat_id=OuterRef("pk"),
+                        section__metadata__slug="architecture",
+                        user__role__slug="architecte-technique",
+                    )
+                )
+            )
         return queryset
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        for dat in context.get("object_list") or ():
-            dat.workflow_owner_editable = workflow_has_capability(  # type: ignore[attr-defined]
-                dat, "owner_editable"
-            )
-            dat.workflow_state_display = workflow_state_label(dat)  # type: ignore[attr-defined]
+        context["show_technical_architect_assignment"] = self.show_technical_architect_assignment
+        dats = list(context["object_list"])
+        section_statuses = build_dat_list_section_statuses(dats)
+        for dat in dats:
+            dat.can_change = user_can_change_dat(dat, self.request.user)  # type: ignore[attr-defined]
+            dat.section_statuses = section_statuses.get(dat.pk, ())  # type: ignore[attr-defined]
         user = self.request.user
         context["owner_can_edit"] = user_is_dat_admin(user)
         context["can_create_dat"] = user_can_create_dat_entities(user)
@@ -2889,7 +3213,7 @@ class DatList(ModuleContextMixin, LoginRequiredMixin, ListView):
                 .only("pk", "code", "name")
                 .first()
             )
-        context["application_choices"] = [selected_application] if selected_application else []
+        context["selected_application"] = selected_application
         base_params = {}
         if search_query:
             base_params["q"] = search_query
@@ -2923,7 +3247,12 @@ class DatSearchPageView(ModuleContextMixin, LoginRequiredMixin, TemplateView):
         context = super().get_context_data(**kwargs)
         include_applications, include_dats = self._extract_filters()
         requested_page = self._extract_page()
-        service = TopbarSearchService(self.request.user)
+        filter_form = SearchPageFilterForm(
+            self.request.GET, user=self.request.user, include_dats=include_dats,
+        )
+        filters_valid = filter_form.is_valid()
+        advanced_filters = filter_form.search_filters() if filters_valid else None
+        service = TopbarSearchService(self.request.user, page_filters=advanced_filters)
         options = TopbarSearchOptions(
             query=self.request.GET.get("q", ""),
             include_applications=include_applications,
@@ -2935,25 +3264,41 @@ class DatSearchPageView(ModuleContextMixin, LoginRequiredMixin, TemplateView):
             options=options,
             page=requested_page,
             per_page=self.per_page,
-        )
+        ) if filters_valid else {
+            "query": options.query.strip(), "total_count": 0, "results": [], "too_short": False,
+            "min_length": TOPBAR_SEARCH_MIN_QUERY_LENGTH, "page": 1,
+        }
         paginator = Paginator(range(payload["total_count"]), self.per_page)
-        current_page = requested_page
-        if requested_page > paginator.num_pages:
-            current_page = paginator.num_pages
-            payload = service.search_page(
-                options=options,
-                page=current_page,
-                per_page=self.per_page,
-            )
-        page_obj = paginator.page(current_page)
+        page_obj = paginator.get_page(payload["page"])
 
-        base_params: dict[str, str] = {}
+        base_params = filter_form.data.copy()
+        for name in list(base_params):
+            if name not in filter_form.fields or not any(base_params.getlist(name)):
+                base_params.pop(name)
         if payload["query"]:
             base_params["q"] = payload["query"]
-        if include_applications:
-            base_params["applications"] = "1"
-        if include_dats:
-            base_params["dats"] = "1"
+        base_params["applications"] = "1" if include_applications else "0"
+        base_params["dats"] = "1" if include_dats else "0"
+        active_filters = []
+        for name, field in filter_form.fields.items():
+            value = filter_form.cleaned_data.get(name)
+            if not value:
+                continue
+            values = value if name == "status" else [value]
+            for selected in values:
+                params = base_params.copy()
+                if name == "status":
+                    params.setlist(name, [item for item in params.getlist(name) if item != selected])
+                    label = dict(DATStatus.choices)[selected]
+                else:
+                    params.pop(name, None)
+                    label = field.label_from_instance(selected) if hasattr(field, "label_from_instance") else str(selected)
+                active_filters.append({
+                    "label": field.label if name == "mine" else f"{field.label} : {label}",
+                    "url": f"{reverse('dat:search_page')}?{params.urlencode()}",
+                })
+        has_advanced_filters = bool(advanced_filters and advanced_filters.has_filters())
+        filter_form.limit_rendered_choices()
 
         context.update(
             {
@@ -2964,14 +3309,50 @@ class DatSearchPageView(ModuleContextMixin, LoginRequiredMixin, TemplateView):
                 "search_too_short": payload["too_short"],
                 "search_min_length": payload["min_length"],
                 "filters_empty": not include_applications and not include_dats,
+                "filter_form": filter_form,
+                "common_filter_fields": [filter_form[name] for name in ("application", "business_direction")],
+                "date_filter_fields": [filter_form[name] for name in ("created_from", "created_to", "updated_from", "updated_to")],
+                "status_choices": DATStatus.choices,
+                "active_filters": active_filters,
+                "advanced_filters_open": bool(active_filters or filter_form.errors or not include_applications or not include_dats),
+                "has_search": bool(payload["query"] or has_advanced_filters),
+                "can_reset": bool(self.request.GET),
                 "total_count": payload["total_count"],
                 "is_paginated": paginator.num_pages > 1,
                 "paginator": paginator,
                 "page_obj": page_obj,
-                "base_querystring": urlencode(base_params),
+                "base_querystring": base_params.urlencode(),
             }
         )
         return context
+
+
+@login_required
+@require_safe
+@never_cache
+def search_filter_options(request, field):
+    search_fields = {
+        "application": ("code", "name"),
+        "business_direction": ("name",),
+        "owner": ("username", "first_name", "last_name"),
+    }
+    if field not in search_fields:
+        raise Http404
+    form_field = SearchPageFilterForm(user=request.user).fields[field]
+    queryset = form_field.queryset
+    query = normalize_remote_select_query(request.GET.get("q"))
+    if query:
+        condition = Q()
+        for name in search_fields[field]:
+            condition |= Q(**{f"{name}__icontains": query})
+        queryset = queryset.filter(condition)
+    objects = list(queryset[:SEARCH_FILTER_OPTIONS_LIMIT + 1])
+    return JsonResponse({
+        "options": [{"value": obj.pk, "label": form_field.label_from_instance(obj)}
+                    for obj in objects[:SEARCH_FILTER_OPTIONS_LIMIT]],
+        "has_more": len(objects) > SEARCH_FILTER_OPTIONS_LIMIT,
+        "max_results": SEARCH_FILTER_OPTIONS_LIMIT,
+    })
 
 
 class DatDetail(ModuleContextMixin, LoginRequiredMixin, DetailView):
@@ -3072,7 +3453,7 @@ class DatDetail(ModuleContextMixin, LoginRequiredMixin, DetailView):
             )
         context["section_nav"] = section_nav
         context["selected_section_slug"] = selected_slug
-        context["selected_sections"] = (
+        selected_sections = (
             build_section_payload(
                 self.object,
                 self.request.user,
@@ -3080,9 +3461,44 @@ class DatDetail(ModuleContextMixin, LoginRequiredMixin, DetailView):
                 section_status_map=section_status_map,
                 section_status_choices=section_status_choices,
             )
-            if selected_slug
+            if selected_slug and selected_slug != "validation"
             else []
         )
+        context["selected_sections"] = selected_sections
+        context["sub_section_nav"] = [
+            {
+                "slug": part["section_part"].slug,
+                "title": part["section_part"].title,
+            }
+            for container in selected_sections
+            for part in container["parts"]
+        ]
+        context["sub_section_nav_user_id"] = self.request.user.pk
+        if selected_slug == "validation":
+            from workflows.review_diagram import review_diagram
+            context["validation_section_rows"] = build_validation_section_rows(
+                self.object,
+                self.request.user,
+                section_status_map,
+                context["history_entries"],
+                context["reserve_history_entries"],
+                is_terminal=context["dat_is_terminal"],
+            )
+            context["validation_workflow_steps"] = build_validation_workflow_steps(
+                context["viewflow_workflow_template"],
+                context["workflow_node_statuses"],
+                section_status_map,
+                dat_status_label=self.object.get_status_display(),
+            )
+            context["review_diagram"] = review_diagram(
+                self.object, context["approval_graph"],
+                legacy_template=context["viewflow_workflow_template"],
+                statuses=context["validation_workflow_steps"], sections=context["validation_section_rows"],
+            )
+            context["validation_traceability_entries"] = build_validation_traceability_entries(
+                context["history_entries"],
+                context["reserve_history_entries"],
+            )
         return context
 
 
@@ -3133,11 +3549,18 @@ class DatExportJSONView(DatExportBaseView):
 class DatGeneratePDFExportView(DatExportBaseView):
     def get(self, request, *args, **kwargs):
         dat = self.get_object()
+        if not can_download_export(dat, request.user, "pdf"):
+            messages.error(
+                request,
+                "Export PDF verrouillé : 2 administrateurs DAT doivent approuver la demande.",
+            )
+            return redirect("dat:my_detail", pk=dat.pk)
         pdf_content, _payload = self.build_pdf_document(dat)
         try:
             store_dat_pdf_export(dat, pdf_content)
         except Exception as exc:  # pragma: no cover - storage failure should be surfaced
             logger.warning("Impossible d'enregistrer l'export PDF du DAT %s: %s", dat.pk, exc)
+        record_export_download(dat, request.user, "pdf")
         response = HttpResponse(pdf_content, content_type="application/pdf")
         response["Content-Disposition"] = f'attachment; filename="{self.build_filename(dat, "pdf")}"'
         return response
@@ -3148,6 +3571,17 @@ class DatTriggerPDFExportView(DatExportBaseView):
 
     def post(self, request, *args, **kwargs):
         dat = self.get_object()
+        if not can_download_export(dat, request.user, "pdf"):
+            accepts_json = request.headers.get("x-requested-with") == "XMLHttpRequest" or "application/json" in (
+                request.headers.get("Accept", "")
+            )
+            if accepts_json:
+                return JsonResponse({"ok": False, "error": "export_locked"}, status=403)
+            messages.error(
+                request,
+                "Export PDF verrouillé : 2 administrateurs DAT doivent approuver la demande.",
+            )
+            return redirect("dat:my_detail", pk=dat.pk)
         base_url = request.build_absolute_uri("/")
         job = schedule_dat_pdf_generation(dat, request.user, base_url=base_url)
         accepts_json = request.headers.get("x-requested-with") == "XMLHttpRequest" or "application/json" in (
@@ -3299,6 +3733,25 @@ class DatExportStatusView(DatExportBaseView):
         return JsonResponse(payload)
 
 
+def record_subsection_changes(subsection, actor, changes, *, history_id=None):
+    section = subsection.section
+    dat = section.dat
+    if changes or history_id is not None:
+        DATHistory.objects.create(
+            **({"id": history_id} if history_id is not None else {}),
+            dat=dat,
+            action=DATHistoryAction.SECTION_UPDATED,
+            performed_by=actor,
+            performed_by_display=format_user_display(actor) if actor else "",
+            details={
+                "section": {"slug": section.slug, "title": section.title},
+                "sub_section": {"slug": subsection.slug, "title": subsection.title},
+                "changes": changes,
+            },
+        )
+    refresh_dat_status(dat, actor=actor, force_in_progress=bool(changes))
+
+
 class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
     template_name = "dat/dat_sub_section_form.html"
     form_class = DATSubSectionForm
@@ -3317,7 +3770,7 @@ class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
             )
             self.section = self.sub_section.section
             dat = self.section.dat
-            if workflow_has_capability(dat, "terminal"):
+            if section_is_locked(None, dat=dat):
                 raise PermissionDenied
             if sync_dat_sections_if_needed(self.section.dat):
                 self.sub_section = get_object_or_404(
@@ -3332,6 +3785,19 @@ class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
             status_map, _choices = build_section_status_map(self.section.dat)
             if section_is_locked(status_map.get(self.section.slug), dat=self.section.dat):
                 raise PermissionDenied
+            self.proposal = None
+            if "proposal" in request.GET:
+                from cintafactory import doai, doai_proposals
+
+                if not doai.enabled() or not request.user.is_authenticated:
+                    raise Http404
+                try:
+                    self.proposal_id = uuid.UUID(request.GET["proposal"])
+                    self.proposal, _fields = doai_proposals.editor_state(request, self.sub_section, self.proposal_id)
+                except ValueError as exc:
+                    raise Http404 from exc
+                except doai_proposals.ProposalError as exc:
+                    return doai._error(exc.code, exc.status)
         except (Http404, PermissionDenied):
             raise
         except Exception:
@@ -3351,6 +3817,8 @@ class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
         kwargs = super().get_form_kwargs()
         kwargs["sub_section"] = self.sub_section
         kwargs["user"] = self.request.user
+        if self.proposal:
+            kwargs["proposed_values"] = {field["id"]: field["value"] for field in self.proposal["fields"]}
         return kwargs
 
     def get_context_data(self, **kwargs):
@@ -3359,34 +3827,35 @@ class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
         context["section"] = self.section
         context["dat"] = self.section.dat
         context["form_action"] = self.request.path
+        if self.proposal:
+            context["is_proposal"] = True
+            context["proposal_revision"] = self.proposal["revision"]
+            context["form_action"] = f"{self.request.path}?{self.request.GET.urlencode()}"
         return context
 
     def is_ajax(self) -> bool:
         return self.request.headers.get("x-requested-with") == "XMLHttpRequest"
 
     def form_valid(self, form):
+        if self.proposal:
+            from cintafactory.doai_proposals import ProposalError, edit_proposal
+
+            try:
+                edit_proposal(self.request, self.sub_section, self.proposal_id, form)
+            except ProposalError:
+                form.add_error(None, "La proposition a changé ou n’est plus disponible. Fermez puis rouvrez le formulaire.")
+                return self.form_invalid(form)
+            except ValidationError as exc:
+                form.add_error(None, exc)
+                return self.form_invalid(form)
+            if self.is_ajax():
+                return JsonResponse({"success": True, "message": "Brouillon DoAI enregistré."})
+            return super().form_valid(form)
         changes = form.save()
         dat = self.section.dat
+        actor = self.request.user if self.request.user.is_authenticated else None
+        record_subsection_changes(self.sub_section, actor, changes)
         if changes:
-            actor = self.request.user if self.request.user.is_authenticated else None
-            actor_display = format_user_display(actor) if actor else ""
-            DATHistory.objects.create(
-                dat=dat,
-                action=DATHistoryAction.SECTION_UPDATED,
-                performed_by=actor,
-                performed_by_display=actor_display,
-                details={
-                    "section": {
-                        "slug": self.section.slug,
-                        "title": self.section.title,
-                    },
-                    "sub_section": {
-                        "slug": self.sub_section.slug,
-                        "title": self.sub_section.title,
-                    },
-                    "changes": changes,
-                },
-            )
             message = f"La sous-section « {self.sub_section.title} » a été mise à jour."
             if not self.is_ajax():
                 messages.success(self.request, message)
@@ -3394,7 +3863,6 @@ class DatSubSectionUpdateView(ModuleContextMixin, LoginRequiredMixin, FormView):
             message = "Aucune modification détectée sur cette sous-section."
             if not self.is_ajax():
                 messages.info(self.request, message)
-        refresh_dat_status(dat, actor=self.request.user, force_in_progress=bool(changes))
         if self.is_ajax():
             html = render_sub_section_snippet(
                 dat,
@@ -3500,7 +3968,7 @@ class DatImportView(ModuleContextMixin, DatManagerAccessMixin, FormView):
         dat = result.dat
         messages.success(
             self.request,
-            f"Le DAT « {dat.reference} - {dat.title} » a été importé avec succès.",
+            f"Le DAT « {dat} » a été importé avec succès.",
         )
         detail_url = reverse("dat:my_detail", args=[dat.pk])
         messages.info(
@@ -3613,6 +4081,7 @@ class DatDashboardView(ModuleContextMixin, DatManagerAccessMixin, TemplateView):
         context.update(
             {
                 "total_dats": total,
+                "current_month_count": monthly_data[-1]["count"] if monthly_data else 0,
                 "status_summary": status_summary,
                 "monthly_activity": monthly_data,
                 "monthly_chart_points": line_points,
@@ -3628,28 +4097,24 @@ class DatDashboardView(ModuleContextMixin, DatManagerAccessMixin, TemplateView):
 @require_safe
 def my_application_options(request):
     query = normalize_remote_select_query(request.GET.get("q"))
-    applications = visible_application_queryset(request.user)
-    if query:
-        applications = applications.filter(
-            Q(code__icontains=query) | Q(name__icontains=query)
-        )
     applications = list(
-        applications.order_by("name", "pk")
-        .values("id", "code", "name")[: MAX_REMOTE_SELECT_RESULTS + 1]
+        visible_application_queryset(request.user, query=query)
+        .order_by("name", "pk")
+        .values("id", "code", "name")[: MY_APPLICATION_OPTIONS_LIMIT + 1]
     )
-    has_more = len(applications) > MAX_REMOTE_SELECT_RESULTS
+    has_more = len(applications) > MY_APPLICATION_OPTIONS_LIMIT
     options = [
         {
             "value": application["id"],
             "label": f'{application["code"]} — {application["name"]}',
         }
-        for application in applications[:MAX_REMOTE_SELECT_RESULTS]
+        for application in applications[:MY_APPLICATION_OPTIONS_LIMIT]
     ]
     return JsonResponse(
         {
             "options": options,
             "has_more": has_more,
-            "max_results": MAX_REMOTE_SELECT_RESULTS,
+            "max_results": MY_APPLICATION_OPTIONS_LIMIT,
         }
     )
 
@@ -3660,16 +4125,26 @@ def my_application_options(request):
 def application_options(request):
     if not (user_can_manage_dat(request.user) or user_can_create_dat_entities(request.user)):
         raise PermissionDenied
-    applications = (
-        Application.objects.filter(business_direction__isnull=False)
-        .order_by("name")
-        .values("id", "name")
+    query = normalize_remote_select_query(request.GET.get("q"))
+    applications = Application.objects.all()
+    if query:
+        applications = applications.filter(Q(code__icontains=query) | Q(name__icontains=query))
+    applications = list(
+        applications.order_by("name", "code", "pk")
+        .only("id", "name", "code")[: MAX_REMOTE_SELECT_RESULTS + 1]
     )
+    has_more = len(applications) > MAX_REMOTE_SELECT_RESULTS
     options = [
-        {"value": application["id"], "label": application["name"]}
-        for application in applications
+        {"value": application.pk, "label": application.name_with_code()}
+        for application in applications[:MAX_REMOTE_SELECT_RESULTS]
     ]
-    return JsonResponse({"options": options})
+    return JsonResponse(
+        {
+            "options": options,
+            "has_more": has_more,
+            "max_results": MAX_REMOTE_SELECT_RESULTS,
+        }
+    )
 
 
 @login_required
@@ -3703,9 +4178,13 @@ def _sub_section_has_drawio_repeater(sub_section: DATSubSection) -> bool:
 @login_required
 @require_POST
 def create_schema_diagram(request, dat_pk: int):
-    dat = get_object_or_404(DAT.objects.prefetch_related("sections__allowed_roles"), pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    dat = get_object_or_404(
+        filter_dat_queryset_for_user(DAT.objects.prefetch_related("sections__allowed_roles"), request.user),
+        pk=dat_pk,
+    )
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
+    target_section = None
 
     try:
         payload = json.loads(request.body.decode("utf-8") or "{}")
@@ -3740,6 +4219,7 @@ def create_schema_diagram(request, dat_pk: int):
                 sub_section_slug,
             )
             raise PermissionDenied
+        target_section = sub_section.section
     elif section_slug:
         sync_dat_sections_if_needed(dat)
         sub_sections = list(
@@ -3762,6 +4242,7 @@ def create_schema_diagram(request, dat_pk: int):
             if section_is_locked(status_map.get(sub_section.section.slug), dat=dat):
                 continue
             allowed = True
+            target_section = sub_section.section
             break
         if not allowed:
             logger.warning(
@@ -3779,6 +4260,7 @@ def create_schema_diagram(request, dat_pk: int):
         if not architecture_sections:
             logger.warning("create_schema_diagram denied: no architecture section dat_id=%s user_id=%s", dat_pk, request.user.id)
             raise PermissionDenied
+        target_section = architecture_sections[0]
 
         schema_sub_sections = list(
             DATSubSection.objects.filter(
@@ -3788,7 +4270,8 @@ def create_schema_diagram(request, dat_pk: int):
             ).select_related("section", "section__dat")
         )
         if schema_sub_sections:
-            allowed = any(sub_section.can_user_edit(request.user) for sub_section in schema_sub_sections)
+            editable_sub_sections = [sub_section for sub_section in schema_sub_sections if sub_section.can_user_edit(request.user)]
+            allowed = bool(editable_sub_sections)
             if not allowed:
                 logger.warning(
                     "create_schema_diagram denied: no editable schemas sub-section dat_id=%s user_id=%s sub_section_count=%s",
@@ -3797,8 +4280,10 @@ def create_schema_diagram(request, dat_pk: int):
                     len(schema_sub_sections),
                 )
                 raise PermissionDenied
+            target_section = editable_sub_sections[0].section
         else:
-            allowed = any(section.can_user_edit(request.user) for section in architecture_sections)
+            editable_sections = [section for section in architecture_sections if section.can_user_edit(request.user)]
+            allowed = bool(editable_sections)
             if not allowed:
                 logger.warning(
                     "create_schema_diagram denied: no editable architecture section dat_id=%s user_id=%s section_count=%s",
@@ -3807,6 +4292,7 @@ def create_schema_diagram(request, dat_pk: int):
                     len(architecture_sections),
                 )
                 raise PermissionDenied
+            target_section = editable_sections[0]
     raw_title = (payload.get("title") or "").strip()
     if raw_title:
         try:
@@ -3818,13 +4304,17 @@ def create_schema_diagram(request, dat_pk: int):
                 status=400,
             )
     else:
-        fallback_title = f"{dat.reference} - Schéma"
+        suffix = " - Schéma"
+        max_length = DrawIODiagram._meta.get_field("title").max_length - len(suffix)
+        fallback_title = dat.display_reference(max_length=max_length) + suffix
         try:
             title = sanitize_diagram_title(fallback_title)
         except ValidationError:
             title = sanitize_diagram_title("Diagramme")
 
-    diagram = DrawIODiagram.objects.create(title=title, owner=request.user)
+    diagram = DrawIODiagram.objects.create(title=title, owner=request.user, dat=dat)
+    if target_section is not None:
+        diagram.sections.add(target_section)
     response_payload = {
         "ok": True,
         "diagram": {
@@ -3878,10 +4368,15 @@ LIKEC4_PROTOCOLS = {
 
 
 def _normalize_likec4_path(raw_path) -> str:
-    if not raw_path:
+    if not isinstance(raw_path, str) or not raw_path or raw_path != raw_path.strip():
         return ""
-    cleaned = str(raw_path).strip().lstrip("/")
-    if not cleaned or not cleaned.lower().endswith(".c4"):
+    cleaned = raw_path
+    if (
+        not cleaned.lower().endswith(".c4")
+        or cleaned.startswith("/")
+        or "\\" in cleaned
+        or any(ord(character) < 32 or character in ":%?#" for character in cleaned)
+    ):
         return ""
     parts = Path(cleaned).parts
     if any(part in (".", "..") for part in parts):
@@ -3944,9 +4439,7 @@ def _guess_likec4_protocol(label: str) -> tuple[str, str]:
     return protocol, port
 
 
-def _fetch_likec4_flow_matrix(storage_path: str) -> dict | None:
-    if not storage_path:
-        return None
+def _fetch_likec4_flow_matrix(diagram: LikeC4Diagram) -> dict | None:
     base_url = getattr(settings, "LIKEC4_EDITOR_URL", "").strip()
     if not base_url:
         return None
@@ -3954,26 +4447,33 @@ def _fetch_likec4_flow_matrix(storage_path: str) -> dict | None:
         logger.warning("LikeC4 flow-matrix blocked: LIKEC4_EDITOR_URL must be http(s).")
         return None
     try:
-        query = urlencode({"file": storage_path})
+        query = urlencode({"file": diagram.storage_path})
     except Exception:
         query = ""
     url = f"{base_url.rstrip('/')}/flow-matrix"
     if query:
         url = f"{url}?{query}"
-    headers = {}
-    api_token = getattr(settings, "LIKEC4_API_TOKEN", "").strip()
-    if api_token:
-        headers["X-LikeC4-Token"] = api_token
     try:
-        request = Request(url, headers=headers)
-        with urlopen(request, timeout=10) as response:
+        revision = refresh_revision(diagram)
+        headers = scope_headers(diagram, "read", revision=revision)
+    except (OSError, ValidationError, ValueError):
+        logger.warning("LikeC4 flow-matrix source unavailable for diagram %s", diagram.pk)
+        return None
+    try:
+        request = Request(url, headers=headers, method="GET")
+        with urlopen(request, timeout=15) as response:
             status = getattr(response, "status", 200)
             if status < 200 or status >= 300:
-                logger.warning("LikeC4 flow-matrix failed for %s: status=%s", storage_path, status)
+                logger.warning("LikeC4 flow-matrix failed for diagram %s: status=%s", diagram.pk, status)
                 return None
-            payload = json.loads(response.read().decode("utf-8", errors="ignore") or "{}")
+            raw = response.read(8 * 1024 * 1024 + 1)
+            if len(raw) > 8 * 1024 * 1024:
+                return {"error": "graph_too_large"}
+            payload = json.loads(raw.decode("utf-8", errors="strict") or "{}")
             return payload if isinstance(payload, dict) else None
     except HTTPError as exc:
+        if exc.code == 413:
+            return {"error": "graph_too_large"}
         body = ""
         try:
             body = exc.read().decode("utf-8", errors="ignore")
@@ -3981,13 +4481,13 @@ def _fetch_likec4_flow_matrix(storage_path: str) -> dict | None:
             body = ""
         logger.warning(
             "LikeC4 flow-matrix failed for %s: status=%s body=%s",
-            storage_path,
+            diagram.pk,
             exc.code,
             body[:200],
         )
         return None
     except Exception as exc:  # pragma: no cover - best effort parsing
-        logger.warning("LikeC4 flow-matrix failed for %s: %s", storage_path, exc)
+        logger.warning("LikeC4 flow-matrix failed for diagram %s: %s", diagram.pk, type(exc).__name__)
         return None
 
 
@@ -4115,7 +4615,7 @@ def _update_repeater_part(part: DATPart, rows: list[dict[str, str]]) -> tuple[bo
 def parse_schema_diagram(request, dat_pk: int):
     base_queryset = filter_dat_queryset_for_user(DAT.objects.all(), request.user)
     dat = get_object_or_404(base_queryset, pk=dat_pk)
-    if workflow_has_capability(dat, "terminal"):
+    if section_is_locked(None, dat=dat):
         raise PermissionDenied
     architecture_section = dat.sections.select_related("metadata").filter(metadata__slug="architecture").first()
     if architecture_section is None:
@@ -4132,39 +4632,69 @@ def parse_schema_diagram(request, dat_pk: int):
     except (json.JSONDecodeError, UnicodeDecodeError):
         payload = {}
 
-    diagram_ids = _normalize_diagram_ids(payload.get("diagram_ids"))
-    likec4_paths = _normalize_likec4_paths(payload.get("likec4_paths"))
-    if not diagram_ids and not likec4_paths:
-        diagram_ids = _extract_schema_diagram_ids(schema_sub_section)
-        likec4_paths = _extract_schema_likec4_paths(schema_sub_section)
+    diagram_ids = []
+    likec4_paths = []
+    if "diagram_ids" in payload or "likec4_paths" in payload:
+        raw_ids = payload.get("diagram_ids", [])
+        raw_paths = payload.get("likec4_paths", [])
+        if not isinstance(raw_ids, (list, tuple)) or not isinstance(raw_paths, (list, tuple)):
+            raise Http404("Diagram not found.")
+        try:
+            diagram_ids = [uuid.UUID(str(raw).strip()) for raw in raw_ids]
+        except (TypeError, ValueError, AttributeError):
+            raise Http404("Diagram not found.") from None
+        likec4_paths = [_normalize_likec4_path(raw) for raw in raw_paths]
+        if any(not path for path in likec4_paths):
+            raise Http404("Diagram not found.")
+        diagram_ids = list(dict.fromkeys(diagram_ids))
+        likec4_paths = list(dict.fromkeys(likec4_paths))
+    else:
+        schemas_part = schema_sub_section.parts.filter(key="schemas").first()
+        if schemas_part is not None:
+            try:
+                references = list(iter_diagram_references(schemas_part.config, schemas_part.value or []))
+            except ValidationError:
+                raise Http404("Diagram not found.") from None
+            diagram_ids = list(dict.fromkeys(
+                identifier for kind, _index, _key, identifier in references if kind == "drawio"
+            ))
+            likec4_paths = list(dict.fromkeys(
+                identifier for kind, _index, _key, identifier in references if kind == "likec4"
+            ))
     if not diagram_ids and not likec4_paths:
         return JsonResponse(
             {"ok": False, "error": "missing_diagrams", "message": "Aucun diagramme à analyser."},
             status=400,
         )
 
-    diagrams = []
-    if diagram_ids:
-        diagrams = list(DrawIODiagram.objects.filter(pk__in=diagram_ids).only("pk", "xml_file"))
-    if diagram_ids and not diagrams and not likec4_paths:
-        return JsonResponse(
-            {"ok": False, "error": "diagram_not_found", "message": "Aucun diagramme n'a été trouvé."},
-            status=404,
-        )
+    try:
+        # Resolve every reference inside this DAT before the first source read or
+        # renderer request. Mixed authorized and unauthorized lists fail closed.
+        diagrams = [get_dat_diagram(DrawIODiagram, dat, pk=identifier) for identifier in diagram_ids]
+        likec4_diagrams = [
+            get_dat_diagram(LikeC4Diagram, dat, storage_path=storage_path)
+            for storage_path in likec4_paths
+        ]
+    except Http404:
+        raise Http404("Diagram not found.") from None
 
     briques_rows: list[dict[str, str]] = []
     flux_rows: list[dict[str, str]] = []
-    if diagrams:
+    try:
         for diagram in diagrams:
             diagram_xml = diagram.read_xml() or ""
-            briques, fluxes = parse_architecture_diagram(diagram_xml)
+            briques, fluxes = parse_architecture_diagram(diagram_xml, deduplicate=False)
             if briques:
                 briques_rows.extend(briques)
             if fluxes:
                 flux_rows.extend(fluxes)
-    if likec4_paths:
-        for path in likec4_paths:
-            likec4_payload = _fetch_likec4_flow_matrix(path)
+    except MultifluxExpansionLimitExceeded:
+        return JsonResponse({"ok": False, "error": "graph_too_large"}, status=413)
+    if likec4_diagrams:
+        for diagram in likec4_diagrams:
+            likec4_payload = _fetch_likec4_flow_matrix(diagram)
+            if likec4_payload and likec4_payload.get("error") == "graph_too_large":
+                return JsonResponse({"ok": False, "error": "graph_too_large"}, status=413)
             if not likec4_payload:
                 continue
             briques, fluxes = _likec4_rows_from_flow_matrix(likec4_payload)

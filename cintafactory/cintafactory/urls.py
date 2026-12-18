@@ -22,24 +22,28 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
-from django.urls import include, path
+from django.urls import URLResolver, include, path
 from django.views.generic import RedirectView
 from drf_spectacular.views import (
     SpectacularAPIView,
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
-from material.frontend import urls as material_urls
+from material.frontend import modules as material_modules
 
 from account.views import AccountLogoutView
 from cintafactory.admin_config import load_admin_config
+from cintafactory.doai import enabled as doai_enabled
 from cintafactory.operations import views_health
+from cintafactory.theme_views import theme_tokens_css
+from diagrams.archforge_connector import archforge_proxy
 from users import oauth_views
 
 _admin_cipher = load_admin_config().get("cipher_url", "3b63cbd5-52d0-4af9-9a61-6a79d41a7b09")
 
 urlpatterns = [
     path("", RedirectView.as_view(url="/accounts/login", permanent=False)),
+    path("theme/tokens.css", theme_tokens_css, name="theme_tokens_css"),
     path("health/live", views_health.health_live, name="health_live"),
     path("health/ready", views_health.health_ready, name="health_ready"),
     path("metrics", views_health.metrics, name="metrics"),
@@ -53,6 +57,8 @@ urlpatterns = [
     path("dat/", include(("dat.urls", "dat"), namespace="dat")),
     path("workflows/", include(("workflows.urls", "workflows"), namespace="workflows")),
     path("diagrams/", include(("diagrams.urls", "diagrams"), namespace="diagrams")),
+    path("integrations/archforge/", archforge_proxy, name="archforge_proxy_root"),
+    path("integrations/archforge/<path:path>", archforge_proxy, name="archforge_proxy"),
     path("accounts/login/", oauth_views.LoginViewWithProviders.as_view(), name="login"),
     path("accounts/logout/", AccountLogoutView.as_view(), name="logout"),
     path("accounts/oauth/<slug:provider>/", oauth_views.oauth_login, name="oauth_login"),
@@ -88,7 +94,21 @@ urlpatterns = [
         name="password_reset_complete",
     ),
     path("oauth/", include("oauth2_provider.urls", namespace="oauth2_provider")),
-    path("", include(material_urls)),     # Material shell
+]
+
+if doai_enabled():
+    urlpatterns += [path("integrations/doai/", include("cintafactory.doai_urls"))]
+
+# Keep explicit app routes authoritative; Material also registers these modules.
+_explicit_namespaces = {
+    pattern.namespace for pattern in urlpatterns if isinstance(pattern, URLResolver)
+}
+_material_patterns = [
+    pattern for pattern in material_modules.urls if pattern.namespace not in _explicit_namespaces
+]
+urlpatterns += [
+    path("accounts/", include("django.contrib.auth.urls")),
+    path("", include(_material_patterns)),
 ]
 
 if settings.DEBUG:

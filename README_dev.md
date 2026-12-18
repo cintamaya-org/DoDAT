@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Baptiste COQUELET <github.com/BaptisteCoquelet>
 # SPDX-License-Identifier: CC-BY-ND-4.0
 
-# CintaFactory Developer Guide
+# DoDat Developer Guide
 
 Tests de charge et génération de données synthétiques : [`docs/LoadTesting.md`](docs/LoadTesting.md).
 
@@ -27,6 +27,74 @@ Use these packs depending on what you need to work on.
 4. `full-platform` pack
 - Start `scaling` pack, then `observability` pack
 - Use for: end-to-end ops/reliability validation
+
+## Compose with optional extensions
+
+Use `scripts/dev-compose.sh` to combine the core development stack with any
+number of extension Compose overlays. The helper keeps one Compose project for
+all selected modules and accepts additional overlays without code changes.
+
+Start DoDat with ArchForge and DoAI:
+
+```bash
+./scripts/dev-compose.sh \
+  --extension-compose docker-compose.archforge.yml \
+  --extension-compose ../DoAI/compose.doai.yml \
+  --env-file ../DoAI/.env \
+  up -d --build
+```
+
+Add future extensions by passing another `--extension-compose` file and its
+`--env-file`, if needed. Use the same extension list for `ps`, `logs`, or `stop`
+so Compose sees the same combined stack. Set `DODAT_COMPOSE_PROJECT` only when
+you intentionally want an isolated stack with separate containers and volumes.
+
+For local fake-model testing, add
+`--extension-compose ../DoAI/.env.fake-compose.yml`. ArchForge's external network
+and connector secret must be set up as described below.
+
+## ArchForge diagram editor (optional)
+
+DoDAT can load the private ArchForge workspace inside the diagram modal. DoDAT keeps
+the source XML and applies its normal diagram permissions on every connector API
+request. The connector serves the ArchForge UI at the DoDAT origin and forwards only
+signed, diagram-scoped API requests over a private Docker network. ArchForge remains
+a separate service and database; its connected chat history is isolated per DoDAT
+user and diagram. When configured, the modal opens ArchForge first and lets the user
+switch to Draw.io.
+Accepted ArchForge edits, manual saves, and restores are written through DoDAT's
+existing XML/export path. Concurrent edits use last-write-wins; reopening the modal
+refreshes that user's ArchForge workspace from the current DoDAT XML.
+
+When ArchForge is not configured, DoDAT opens the standard Draw.io editor without an
+editor switch. ArchForge integration routes, including `/integrations/archforge/settings`,
+return 404.
+
+For local Compose deployments, use the optional overlays in both projects and create
+the shared private network once:
+
+```sh
+docker network create dodat-archforge
+openssl rand -hex 32
+```
+
+Set the generated value as `ARCHFORGE_CONNECTOR_SECRET` in DoDAT and as
+`DODAT_CONNECTOR_SECRET` in ArchForge. Set DoDAT's `ARCHFORGE_INTERNAL_URL` to
+`http://frontend-dodat`, and keep the existing `DRAWIO_PUBLIC_URL` reachable from the
+browser. Start the services with:
+
+```sh
+# From ArchForge
+docker compose -f compose.yaml -f compose.dodat.yaml up --build -d
+
+# From DoDAT
+docker compose -f docker-compose.dev.yml -f docker-compose.archforge.yml up --build
+```
+
+For the production deployment pack, add `deploy/docker-compose.archforge.yml` to
+the existing deployment Compose file list. Leave the connector URL and secret blank
+to keep the ArchForge option disabled. Draw.io and both standalone applications
+continue to work without the overlays.
 
 ## Command Pack: core-dev
 Start:
@@ -58,6 +126,15 @@ Run all tests:
 ```bash
 docker compose -f docker-compose.dev.yml exec -T web python manage.py test --keepdb --noinput
 ```
+
+Reset DAT validation state (CLI debug command)
+
+```bash
+docker compose -f docker-compose.dev.yml exec -T web python manage.py reset_dat_statuses
+docker compose -f docker-compose.dev.yml exec -T web python manage.py reset_dat_statuses --apply
+```
+
+The first command previews the reset. `--apply` restarts every DAT, including closed and archived DATs, on the active approval graph. Section validation statuses return to `en_cours` and active reserves are recorded as cleared. DAT content, assignments, attachments, diagrams, comments, and approval history are preserved.
 
 URLs:
 - App: `http://localhost:8101`
@@ -172,3 +249,4 @@ curl -fsS http://localhost:3100/ready >/dev/null && echo loki_ok
 - `params_dev/PLAN6_DASHBOARD_RUNBOOK.md`
 - `params_dev/PLAN5_ALERTING_RUNBOOK.md`
 - `params_dev/PLAN5_BACKUP_DR_RUNBOOK.md`
+

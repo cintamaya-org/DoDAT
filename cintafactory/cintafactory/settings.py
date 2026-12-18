@@ -27,8 +27,16 @@ from .logging.logging_utils import build_logging_dict
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROJECT_DIR = Path(__file__).resolve().parent
 
+# Public branding is independent of persistent Django and deployment identifiers.
+APPLICATION_NAME = "DoDat"
+
 load_dotenv(BASE_DIR / ".env", override=False)
 load_dotenv(BASE_DIR.parent / ".env", override=False)
+DAT_WORKFLOW_CONFIG = os.getenv("DAT_WORKFLOW_CONFIG", "")
+DAT_WORKFLOW_JSON = os.getenv("DAT_WORKFLOW_JSON", "")
+DAT_WORKFLOW_REQUIRE_SECTION_REFERENTS = os.getenv("DAT_WORKFLOW_REQUIRE_SECTION_REFERENTS", "0").strip().lower() in {"1", "true", "yes", "on"}
+WORKFLOW_SNAPSHOT_MAX_BYTES = int(os.getenv("WORKFLOW_SNAPSHOT_MAX_BYTES", str(64 * 1024 * 1024)))
+ASYNC_JOBS_RUNNER_MODE = os.getenv("ASYNC_JOBS_RUNNER_MODE", "thread").strip().lower()
 
 
 # Quick-start development settings - unsuitable for production
@@ -135,6 +143,7 @@ AUTH_USER_MODEL = "users.User"
 LOGIN_REDIRECT_URL = "/account/profile/"
 
 MIDDLEWARE = [
+    "workflows.middleware.WorkflowConflictMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "cintafactory.middleware.AppSecurityHeadersMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
@@ -145,6 +154,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "cintafactory.middleware.HideDisabledApiBrowserPagesMiddleware",
     "cintafactory.middleware.RateLimitMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -210,7 +220,9 @@ TEMPLATES = [
                 'django.template.context_processors.csrf',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                "cintafactory.context_processors.application_branding",
                 "cintafactory.context_processors.frontend_dev_logger",
+                "cintafactory.doai.template_context",
                 "material.frontend.context_processors.modules",
                 "workflows.context_processors.workflow_notifications",
             ],
@@ -316,7 +328,7 @@ AUTH_PASSWORD_VALIDATORS = [
 # Internationalization
 # https://docs.djangoproject.com/en/5.2/topics/i18n/
 
-LANGUAGE_CODE = 'en-us'
+LANGUAGE_CODE = 'fr-fr'
 
 TIME_ZONE = 'UTC'
 
@@ -329,10 +341,15 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
 STATIC_URL = '/static/'
+DODAT_THEME_DIR_VALUE = os.getenv("DODAT_THEME_DIR", "").strip()
+DODAT_THEME_DIR = Path(DODAT_THEME_DIR_VALUE).expanduser().resolve() if DODAT_THEME_DIR_VALUE else None
 
 STATICFILES_DIRS = [
     BASE_DIR / "static",
 ]
+if DODAT_THEME_DIR is not None:
+    # Theme CSS, fonts, and logos are collected under a stable public prefix.
+    STATICFILES_DIRS.append(("dodat-theme", DODAT_THEME_DIR))
 
 STATIC_ROOT = Path(os.getenv("DJANGO_STATIC_ROOT", BASE_DIR / "staticfiles"))
 
@@ -377,8 +394,6 @@ CLAMAV_PORT = int(os.getenv("CLAMAV_PORT", "3310"))
 CLAMAV_TIMEOUT = int(os.getenv("CLAMAV_TIMEOUT", "30"))
 CLAMAV_RETRY_COUNT = int(os.getenv("CLAMAV_RETRY_COUNT", "5"))
 CLAMAV_RETRY_DELAY = float(os.getenv("CLAMAV_RETRY_DELAY", "1.0"))
-CLAMAV_SCAN_DIR = os.getenv("CLAMAV_SCAN_DIR", "/clamav_scan")
-
 OAUTH_HTTP_TIMEOUT = int(os.getenv("OAUTH_HTTP_TIMEOUT", "10"))
 OAUTH_ALLOW_EMAIL_LINKING = os.getenv("OAUTH_ALLOW_EMAIL_LINKING", "1").lower() in {"1", "true", "yes", "on"}
 ENDPOINT_RATE_LIMIT_PER_IP_PER_MINUTE = int(os.getenv("ENDPOINT_RATE_LIMIT_PER_IP_PER_MINUTE", "30"))
@@ -464,11 +479,21 @@ DRAWIO_CLIBS = tuple(
 DRAWIO_EXPORT_URL = f"{_internal_service_url('drawio-export', '8000')}/export"
 DRAWIO_EXPORT_DELETE_OLD = os.getenv("DRAWIO_EXPORT_DELETE_OLD", "1").lower() in {"1", "true", "yes", "on"}
 
+# ArchForge remains a separate private service. The connector proxies its UI and
+# scoped API through this DoDAT origin only when both settings are configured.
+ARCHFORGE_INTERNAL_URL = os.getenv("ARCHFORGE_INTERNAL_URL", "").strip().rstrip("/")
+ARCHFORGE_CONNECTOR_SECRET = os.getenv("ARCHFORGE_CONNECTOR_SECRET", "").strip()
+ARCHFORGE_CONNECTOR_TIMEOUT = max(1, int(os.getenv("ARCHFORGE_CONNECTOR_TIMEOUT", "30")))
+
+DOAI_INTERNAL_URL = os.getenv("DOAI_INTERNAL_URL", "").strip().rstrip("/")
+DOAI_CONNECTOR_SECRET = os.getenv("DOAI_CONNECTOR_SECRET", "").strip()
+DOAI_CONTEXT_MAX_BYTES = max(1024, min(256_000, int(os.getenv("DOAI_CONTEXT_MAX_BYTES", "96_000"))))
+
 def _origin_from_url(url: str) -> str:
     parts = urlsplit(url)
-    if parts.scheme and parts.netloc:
+    if parts.scheme in {"http", "https"} and parts.netloc:
         return f"{parts.scheme}://{parts.netloc}"
-    return url
+    return ""
 
 
 # Keep CSP bound to the browser-facing Draw.io origin. Browsers cannot frame
@@ -476,8 +501,8 @@ def _origin_from_url(url: str) -> str:
 DRAWIO_PUBLIC_ORIGIN = _origin_from_url(DRAWIO_PUBLIC_URL)
 
 # Content Security Policy (effective when django-csp is installed)
-CSP_FRAME_SRC = ["'self'", DRAWIO_PUBLIC_ORIGIN]
-CSP_CONNECT_SRC = ["'self'", DRAWIO_PUBLIC_ORIGIN]
+CSP_FRAME_SRC = ["'self'"] + ([DRAWIO_PUBLIC_ORIGIN] if DRAWIO_PUBLIC_ORIGIN else [])
+CSP_CONNECT_SRC = ["'self'"] + ([DRAWIO_PUBLIC_ORIGIN] if DRAWIO_PUBLIC_ORIGIN else [])
 CSP_IMG_SRC = ["'self'", "data:", "blob:"]
 CSP_SCRIPT_SRC = ["'self'", "https://cdnjs.cloudflare.com"]
 CSP_STYLE_SRC = ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdnjs.cloudflare.com"]
@@ -490,15 +515,20 @@ REST_FRAMEWORK = {
         "oauth2_provider.contrib.rest_framework.OAuth2Authentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": (
+        "cintafactory.api.permissions.CanUseAPI",
         "cintafactory.api.permissions.GranularModelPermissions",
     ),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
 SPECTACULAR_SETTINGS = {
-    "TITLE": "CintaFactory API",
-    "DESCRIPTION": "API documentation for CintaFactory.",
+    "TITLE": f"{APPLICATION_NAME} API",
+    "DESCRIPTION": f"API documentation for {APPLICATION_NAME}.",
     "VERSION": "1.0.0",
+    "SERVE_PERMISSIONS": [
+        "cintafactory.api.permissions.CanUseAPI",
+        "cintafactory.api.permissions.IsSuperuser",
+    ],
     "SERVE_INCLUDE_SCHEMA": False,
 }
 

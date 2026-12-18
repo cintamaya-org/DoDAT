@@ -1,0 +1,21 @@
+{% load dat_extras %}
+
+<div class="responsive-table {{ table_class }}">
+  <table class="highlight dat-history-table__grid">
+    <thead>
+      <tr>
+        <th scope="col">Date</th>
+        <th scope="col">Action</th>
+        <th scope="col">Utilisateur</th>
+        <th scope="col">Détails</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for entry in history_entries %}
+        {% with display=entry|dat_history_display %}
+          {% include "dat/partials/dat_history_entry.html" %}
+        {% endwith %}
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

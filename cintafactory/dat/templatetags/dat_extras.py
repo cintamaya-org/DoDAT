@@ -14,9 +14,11 @@ from django import template
 
 from django.urls import NoReverseMatch, reverse
 from diagrams.models import DrawIODiagram
+from dat.history_display import history_display
 from dat.sections import SECTION_BLUEPRINT_MAP
 
 register = template.Library()
+register.filter("dat_history_display", history_display)
 
 DEFAULT_ICON_VARIANT = "material-icons"
 MATERIAL_SYMBOLS_VARIANT = "material-symbols-outlined"
@@ -74,6 +76,7 @@ SECTION_STATUS_ICON_MAP = {
 SECTION_STATUS_ICON_DEFAULT = {
     "name": "radio_button_unchecked",
     "color": DEFAULT_STATUS_ICON_COLOR,
+    "tone": "todo",
     "variant": MATERIAL_SYMBOLS_VARIANT,
 }
 
@@ -83,6 +86,13 @@ def get_item(mapping, key):
     if isinstance(mapping, dict):
         return mapping.get(key)
     return None
+
+
+@register.filter
+def status_palette_tone(status):
+    from dat.models import dat_status_tone
+
+    return dat_status_tone(status)
 
 
 @register.filter
@@ -105,6 +115,31 @@ def dat_has_drawio_columns(config) -> bool:
         if column.get("drawio") or column.get("render") == "drawio_diagram":
             return True
     return False
+
+
+@register.filter
+def dat_repeater_full_width(entry, section_slug) -> bool:
+    return entry.data_type == "repeater" and (
+        dat_has_drawio_columns(entry.config)
+        or (section_slug, entry.key) in {
+            ("validation", "suivi_sections"),
+            ("architecture", "flux"),
+            ("exploitation", "ressources"),
+        }
+    )
+
+
+@register.simple_tag
+def dat_repeater_pagination(entry, section_slug, rows):
+    if section_slug != "architecture" or entry.key not in {"briques", "flux"}:
+        return None
+    page_size = 10
+    total = len(rows)
+    return {
+        "page_size": page_size,
+        "total": total,
+        "num_pages": max(1, (total + page_size - 1) // page_size),
+    }
 
 
 def _normalise_icon_config(icon_config):
@@ -145,10 +180,13 @@ def section_part_tooltip(section_slug, part_slug):
 @register.simple_tag
 def section_status_icon(status_value=None):
     icon = SECTION_STATUS_ICON_MAP.get(status_value) or SECTION_STATUS_ICON_DEFAULT
+    from dat.models import dat_status_tone
+
     return {
         "name": icon.get("name"),
         "variant": icon.get("variant", DEFAULT_ICON_VARIANT),
         "color": icon.get("color", DEFAULT_STATUS_ICON_COLOR),
+        "tone": dat_status_tone(status_value),
     }
 
 

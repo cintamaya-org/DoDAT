@@ -1,5 +1,5 @@
 {% load dat_extras static %}
-{% with wrap_card=wrap|default:True %}
+{% with wrap_card=wrap|default_if_none:True %}
 {% if wrap_card %}
 <div class="card cinta-card" id="section-{{ container.section.metadata.slug }}">
   <div class="card-content">
@@ -8,13 +8,13 @@
 {% endif %}
     <div class="dat-section-header">
       <div>
-        <span class="card-title dat-section-title">
+        <!--<span class="card-title dat-section-title">
           <i class="material-icons" aria-hidden="true">view_agenda</i>
           {{ container.section.metadata.title }}
         </span>
         {% if container.section.metadata.description %}
           <p class="dat-section-description">{{ container.section.metadata.description }}</p>
-        {% endif %}
+        {% endif %}-->
       </div>
       <div class="dat-section-status-meta">
         {% if container.section.metadata.slug == "validation" %}
@@ -31,15 +31,8 @@
         {% endif %}
         {% if container.has_status %}
           {% with blocked_value=container.status_values|get_item:"blocked" %}
-          {% section_status_icon container.status.value as section_status_icon %}
-          <div class="dat-section-status-chip">
-            <span class="{{ section_status_icon.variant }} dat-section-status-icon" aria-hidden="true" style="color: {{ section_status_icon.color|default:'#546e7a' }};">
-              {{ section_status_icon.name|default:'radio_button_unchecked' }}
-            </span>
-            <span class="dat-section-status-chip__label">{{ container.status.label|default:"En cours" }}</span>
-          </div>
           {% if container.status_locked %}
-            <span class="chip green lighten-4 dat-section-locked-chip">Section validée</span>
+            <span class="cinta-status-badge cinta-status-badge--todo dat-section-locked-chip">Verrouillée</span>
           {% endif %}
           {% if container.status.commentaire and container.status.value != blocked_value %}
             <p class="dat-section-status-note">{{ container.status.commentaire }}</p>
@@ -49,17 +42,20 @@
       </div>
     </div>
     <div class="dat-sub-section dat-sub-section--tight">
-      <h6 class="u-mt-0 u-flex u-items-center u-gap-0-5 text-body">
-        <i class="material-icons" aria-hidden="true">group</i>
-        Responsables de la section
-      </h6>
-      {% if container.section_responsibles %}
-        <div class="u-flex u-flex-wrap u-gap-0-5">
-          {% for responsible in container.section_responsibles %}
-            <span class="chip green lighten-5">{{ responsible.display }}</span>
-          {% endfor %}
-        </div>
-      {% else %}
+      <div class="u-flex u-flex-wrap u-items-center u-gap-0-5">
+        <h6 class="u-m-0 u-flex u-items-center u-gap-0-5 text-body">
+          <i class="material-icons" aria-hidden="true">group</i>
+          Responsables de la section
+        </h6>
+        {% if container.section_responsibles %}
+          <div class="u-flex u-flex-wrap u-gap-0-5">
+            {% for responsible in container.section_responsibles %}
+              <span class="chip green lighten-5">{{ responsible.display }}</span>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </div>
+      {% if not container.section_responsibles %}
         <p class="u-m-0 text-muted">Aucun responsable affecté.</p>
       {% endif %}
     </div>
@@ -162,16 +158,16 @@
 	      </div>
 	    {% endif %}
 	    {% for part in container.parts %}
-	      {% include "dat/partials/dat_sub_section_card.html" with part=part container=container container_section=container.section dat=dat %}
+	      {% include "dat/partials/dat_sub_section_card.html" with part=part container=container container_section=container.section dat=dat subsection_card=subsection_cards %}
 	    {% endfor %}
+	    {% if container.status_locked %}
+	      <div class="dat-section-status-message dat-section-status-message--locked">
+	        <i class="material-icons" aria-hidden="true">lock</i>
+	        <span>{{ container.status_lock_message }}</span>
+	      </div>
+	    {% endif %}
 	    {% if container.has_status %}
 	      <div class="dat-section-status-actions">
-        {% if container.status_locked %}
-          <div class="dat-section-status-message dat-section-status-message--locked">
-            <i class="material-icons" aria-hidden="true">lock</i>
-            <span>Cette section est validée et n'est plus modifiable.</span>
-          </div>
-        {% endif %}
 	        {% if container.can_update_status and not container.status_locked %}
 	          <div class="dat-section-status-actions__buttons">
 	            {% with validate_value=container.status_values|get_item:"validated" blocked_value=container.status_values|get_item:"blocked" default_value=container.status_values|get_item:"default" %}

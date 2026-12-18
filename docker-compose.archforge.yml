@@ -1,0 +1,13 @@
+services:
+  web:
+    environment:
+      ARCHFORGE_INTERNAL_URL: http://frontend-dodat
+      ARCHFORGE_CONNECTOR_SECRET: ${ARCHFORGE_CONNECTOR_SECRET:?Set ARCHFORGE_CONNECTOR_SECRET to the shared DoDAT connector secret}
+    networks:
+      - default
+      - archforge-connector
+
+networks:
+  archforge-connector:
+    external: true
+    name: ${ARCHFORGE_NETWORK_NAME:-dodat-archforge}

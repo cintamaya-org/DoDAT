@@ -6,6 +6,40 @@ from __future__ import annotations
 
 from django.db.models import Q, QuerySet
 
+from .constants import DAT_OWNER_EDITABLE_SECTION_SLUGS, DAT_PORTEUR_ROLE_SLUG
+
+
+def user_can_create_dat_entities(user) -> bool:
+    is_role = getattr(user, "is_role", None)
+    return bool(
+        getattr(user, "is_authenticated", False)
+        and callable(is_role)
+        and is_role(DAT_PORTEUR_ROLE_SLUG)
+    )
+
+
+def user_can_manage_dat(user) -> bool:
+    if user is None:
+        return False
+    is_role = getattr(user, "is_role", None)
+    return bool(
+        getattr(user, "is_superuser", False)
+        or getattr(user, "is_staff", False)
+        or (callable(is_role) and is_role("admin"))
+    )
+
+
+def user_can_change_dat(dat, user) -> bool:
+    if user is None or not getattr(user, "is_authenticated", False):
+        return False
+    if user_can_manage_dat(user):
+        return True
+    if dat is None or getattr(dat, "owner_id", None) != getattr(user, "pk", None):
+        return False
+    from workflows.services import workflow_has_capability
+
+    return workflow_has_capability(dat, "owner_editable")
+
 
 def user_is_dat_admin(user) -> bool:
     """
@@ -117,6 +151,20 @@ def user_is_assigned_to_section(section, user) -> bool:
     return False
 
 
+def user_can_edit_section(section, user) -> bool:
+    """Allow owners to edit request sections and assignees to edit their sections."""
+    if section is None or user is None or not getattr(user, "is_authenticated", False):
+        return False
+    user_id = getattr(user, "pk", None)
+    if (
+        user_id is not None
+        and getattr(section, "slug", None) in DAT_OWNER_EDITABLE_SECTION_SLUGS
+        and getattr(getattr(section, "dat", None), "owner_id", None) == user_id
+    ):
+        return True
+    return user_is_assigned_to_section(section, user)
+
+
 def user_can_update_section_status(dat, section, user, *, participants=None) -> bool:
     """
     Determine whether the user can update the status of a section.
@@ -156,4 +204,6 @@ def filter_dat_queryset_for_user(queryset: QuerySet, user) -> QuerySet:
         | Q(participants__user=user)
         | Q(participants__user__business_group__responsible=user)
         | Q(dat_admins__user=user)
+        | Q(section_responsibles__user=user)
+        | Q(section_participants__user=user)
     ).distinct()

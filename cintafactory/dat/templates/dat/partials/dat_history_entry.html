@@ -1,0 +1,123 @@
+{% load static %}
+
+{% with action_label=entry.get_action_display entry_time=entry.performed_at|date:"d/m/Y H:i" %}
+  <tr>
+    <td>{{ entry.performed_at|date:"d/m/Y" }} à {{ entry.performed_at|time:"H\\hi" }}</td>
+    <td>{{ action_label }}</td>
+    <td>{{ entry.actor_name }}</td>
+    <td>
+      {% if display.section %}
+        {{ display.section }}
+      {% elif entry.action == history_actions.STATUS_CHANGED %}
+        Statut
+      {% elif entry.action == history_actions.OWNER_CHANGED %}
+        Responsable
+      {% elif entry.action == history_actions.UPDATED %}
+        Informations du dossier
+      {% else %}
+        {{ action_label }}
+      {% endif %}
+      {% if display %}
+        <button
+          type="button"
+          class="btn-flat waves-effect dat-list__detail-toggle"
+          aria-expanded="false"
+          aria-controls="dat-history-details-{{ entry.pk }}"
+          aria-label="Afficher les détails de l’événement {{ action_label }} du {{ entry_time }}"
+          data-label-collapsed="Afficher les détails de l’événement {{ action_label }} du {{ entry_time }}"
+          data-label-expanded="Masquer les détails de l’événement {{ action_label }} du {{ entry_time }}"
+          data-dat-detail-toggle
+          data-detail-target="dat-history-details-{{ entry.pk }}"
+        >
+          Détails <i class="material-icons" aria-hidden="true">expand_more</i>
+        </button>
+      {% endif %}
+    </td>
+  </tr>
+  {% if display %}
+    <tr id="dat-history-details-{{ entry.pk }}" class="dat-list__details-row" aria-hidden="true" hidden inert>
+      <td colspan="4">
+        <div class="dat-list__detail-panel">
+          <div class="dat-list__detail-inner dat-history-entry__details">
+            {% if display.section or display.sub_section %}
+              <p>
+                {% if display.section %}Section <strong>{{ display.section }}</strong>{% endif %}
+                {% if display.section and display.sub_section %} · {% endif %}
+                {% if display.sub_section %}Sous-section <strong>{{ display.sub_section }}</strong>{% endif %}
+              </p>
+            {% endif %}
+            {% if display.changes %}
+              {% for change in display.changes %}
+                <p class="dat-history-change-title">
+                  {% if change.part and change.part != display.sub_section %}{{ change.part }} · {% endif %}
+                  <strong>{{ change.label }}</strong>
+                </p>
+                {% if change.differences %}
+                  {% regroup change.differences by row_title as groups %}
+                  <ul>
+                    {% for group in groups %}
+                      {% if group.grouper %}<li><strong>{{ group.grouper }}</strong><ul class="dat-history-row-fields">{% endif %}
+                      {% for difference in group.list %}
+                        <li>
+                          {% if group.grouper %}
+                            <strong>{{ difference.row_field }}</strong> · <span class="dat-history-value">{% if difference.kind == "added" %}{{ difference.after }}{% else %}{{ difference.before }}{% endif %}</span>
+                          {% else %}
+                            {% if difference.path != "Valeur" %}<strong>{{ difference.path }}</strong> · {% endif %}
+                            {% if difference.kind == "added" %}
+                              Ajouté · <span class="dat-history-value">{{ difference.after }}</span>
+                            {% elif difference.kind == "removed" %}
+                              Supprimé · <span class="dat-history-value">{{ difference.before }}</span>
+                            {% else %}
+                              <span class="dat-history-value">{{ difference.before }}</span>
+                              →
+                              <span class="dat-history-value">{{ difference.after }}</span>
+                            {% endif %}
+                          {% endif %}
+                        </li>
+                      {% endfor %}
+                      {% if group.grouper %}</ul></li>{% endif %}
+                    {% endfor %}
+                  </ul>
+                {% else %}
+                  <p>Aucune différence détectée.</p>
+                {% endif %}
+              {% endfor %}
+            {% elif display.transition %}
+              <p>
+                {% if entry.action == history_actions.OWNER_CHANGED %}
+                  Responsable · <strong>{{ display.transition.before }}</strong> → <strong>{{ display.transition.after }}</strong>.
+                {% else %}
+                  Passage de <strong>{{ display.transition.before }}</strong> à <strong>{{ display.transition.after }}</strong>.
+                {% endif %}
+              </p>
+            {% elif display.lines %}
+              <ul class="dat-history-detail-lines">
+                {% for line in display.lines %}
+                  <li style="padding-inline-start: {{ line.depth }}em;">
+                    <strong>{{ line.label }}</strong>{% if line.value %} · <span class="dat-history-value">{{ line.value }}</span>{% endif %}
+                  </li>
+                {% endfor %}
+              </ul>
+            {% elif not display.section and not display.sub_section %}
+              <p>Aucun détail renseigné.</p>
+            {% endif %}
+            <button
+              type="button"
+              class="btn-flat waves-effect raw-json-toggle"
+              aria-label="Afficher le JSON brut"
+              aria-expanded="false"
+              aria-controls="dat-history-raw-{{ entry.pk }}"
+              title="Afficher le JSON brut"
+              data-dat-history-raw-toggle
+              data-label-collapsed="Afficher le JSON brut"
+              data-label-expanded="Masquer le JSON brut"
+            >
+              <img src="{% static 'imgs/code-alt-svgrepo-com.svg' %}" width="24" height="24" alt="">
+            </button>
+            <pre id="dat-history-raw-{{ entry.pk }}" class="raw-json-code" tabindex="0" hidden><code>{{ display.raw_json }}</code></pre>
+          </div>
+        </div>
+      </td>
+    </tr>
+  {% endif %}
+{% endwith %}

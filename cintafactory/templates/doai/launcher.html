@@ -1,0 +1,31 @@
+{% load i18n %}
+
+<div data-doai-launcher data-doai-mascot-url="{% url 'doai:mascot' 'doai.js' %}">
+  <button class="btn cinta-btn-primary doai-launcher" type="button"
+          aria-label="{% trans 'Ouvrir DoAI' %}" aria-haspopup="dialog" aria-controls="doai-dialog"
+          aria-expanded="false">
+    <span class="material-icons" aria-hidden="true">chat</span>
+  </button>
+  <dialog class="card cinta-card doai-dialog" id="doai-dialog" aria-labelledby="doai-dialog-title">
+    <header class="doai-dialog__header">
+      <div class="doai-dialog__brand">
+        <span class="doai-dialog__mascot" data-doai-mascot-slot aria-hidden="true"></span>
+        <h2 id="doai-dialog-title">DoAI</h2>
+      </div>
+      <div class="doai-dialog__actions">
+        <button class="topbar-action" type="button" data-doai-size-toggle aria-expanded="false"
+                aria-controls="doai-dialog" aria-label="{% trans 'Agrandir DoAI' %}"
+                data-label-collapsed="{% trans 'Agrandir DoAI' %}"
+                data-label-expanded="{% trans 'Réduire DoAI' %}"
+                title="{% trans 'Agrandir DoAI' %}">
+          <span class="material-icons" aria-hidden="true">keyboard_arrow_up</span>
+        </button>
+        <button class="topbar-action doai-dialog__close" type="button" data-doai-close
+                aria-label="{% trans 'Fermer DoAI' %}" autofocus>
+          <span class="material-icons" aria-hidden="true">close</span>
+        </button>
+      </div>
+    </header>
+    <iframe title="DoAI" data-doai-src="{% url 'doai:embed' %}?dat={{ dat.pk }}"></iframe>
+  </dialog>
+</div>

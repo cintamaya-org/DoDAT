@@ -1,17 +1,11 @@
 {% extends current_module.base_template %}
 {% load material_form material_frontend static %}
+{% block title %}{% if object.pk %}Modifier un DAT{% else %}Créer un DAT{% endif %}{% endblock %}
+{% block page_title %}{% if object.pk %}Modifier un DAT{% else %}Créer un DAT{% endif %}{% endblock %}
 {% block extrahead %}
   {{ block.super }}
-  <script src="{% static 'js/dat_dat_form.js' %}"></script>
+  <script src="{% static 'js/application_picker.js' %}" defer></script>
 {% endblock %}
-{% comment %} {% block breadcrumbs_items %}
-  <a href="{% url 'dat:my_list' %}">Mes DAT</a>
-  {% if object.pk %}
-    <a class="active">Modifier {{ object }}</a>
-  {% else %}
-    <a class="active">Nouveau DAT</a> Occasionelement
-  {% endif %}
-{% endblock %} {% endcomment %}
 {% block content %}
 
 <div class="card cinta-card">
@@ -34,9 +28,9 @@
     <form method="post" novalidate>
       {% csrf_token %}
       {% form form=form %}
+        {% part form application %}{% endpart %}
         {% part form reference %}{% endpart %}
         {% part form title %}{% endpart %}
-        {% part form application %}{% endpart %}
         {% part form description %}{% endpart %}
         {% part form status %}{% endpart %}
         {% part form owner %}{% endpart %}

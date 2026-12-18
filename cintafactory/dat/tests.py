@@ -20,11 +20,13 @@ from django.contrib.messages import get_messages
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db.models import ProtectedError
+from django.http import Http404
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from cintafactory.logging.logging_utils import bind_request_context, clear_request_context
+from cintafactory.select_options import MAX_REMOTE_SELECT_RESULTS
 
 from diagrams.models import DrawIODiagram
 from users.models import BusinessDirection, BusinessGroup, Role, TechnicalDirection
@@ -70,6 +72,7 @@ from .permissions import (
     user_is_responsible_for_section,
 )
 from .drawio_parser import (
+    FLUX_COLUMNS,
     _clean_model_xml,
     _inflate_drawio_payload,
     dedupe_architecture_rows,
@@ -80,6 +83,7 @@ from .drawio_parser import MAX_XML_CHARS
 from .tasks import _run_pdf_generation
 from .utils import dat_pdf_export_exists, dat_pdf_export_modified_at, format_user_display, open_dat_pdf_export
 from workflows.models import UserNotification
+from workflows.services import ensure_workflow_instance
 
 def get_default_business_direction():
     direction, _ = BusinessDirection.objects.get_or_create(
@@ -263,41 +267,83 @@ class ApplicationOptionsViewTest(TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertIn("options", payload)
+        self.assertIn("has_more", payload)
+        self.assertEqual(payload["max_results"], MAX_REMOTE_SELECT_RESULTS)
         labels = [option["label"] for option in payload["options"]]
         self.assertEqual(labels, sorted(labels))
 
-    def test_refresh_returns_new_applications_without_cache(self):
+    def test_search_matches_application_code_and_name(self):
         self.client.force_login(self.staff)
-        first_response = self.client.get(self.url)
+
+        one_character_response = self.client.get(self.url, {"q": "a"})
+        self.assertEqual(one_character_response.status_code, 200)
+        self.assertEqual(
+            [option["label"] for option in one_character_response.json()["options"]],
+            ["App One (app-1)", "App Two (app-2)"],
+        )
+
+        code_response = self.client.get(self.url, {"q": "APP-1"})
+        self.assertEqual(code_response.status_code, 200)
+        self.assertEqual(
+            [option["label"] for option in code_response.json()["options"]],
+            ["App One (app-1)"],
+        )
+
+        name_response = self.client.get(self.url, {"q": "two"})
+        self.assertEqual(name_response.status_code, 200)
+        self.assertEqual(
+            [option["label"] for option in name_response.json()["options"]],
+            ["App Two (app-2)"],
+        )
+
+    def test_options_are_bounded_and_report_more_results(self):
+        direction = get_default_business_direction()
+        for index in range(MAX_REMOTE_SELECT_RESULTS + 1):
+            Application.objects.create(
+                code=f"limited-{index:02d}",
+                name=f"Limited application {index:02d}",
+                business_direction=direction,
+            )
+
+        self.client.force_login(self.staff)
+        response = self.client.get(self.url, {"q": "limited-"})
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(len(payload["options"]), MAX_REMOTE_SELECT_RESULTS)
+        self.assertTrue(payload["has_more"])
+
+    def test_search_results_stay_current_without_cache(self):
+        self.client.force_login(self.staff)
+        first_response = self.client.get(self.url, {"q": "new-application"})
         self.assertEqual(first_response.status_code, 200)
         self.assertIn("no-store", first_response["Cache-Control"])
-        self.assertNotIn(
-            "New application",
-            [option["label"] for option in first_response.json()["options"]],
-        )
+        self.assertEqual(first_response.json()["options"], [])
 
         application = Application.objects.create(
             code="new-application",
             name="New application",
             business_direction=get_default_business_direction(),
         )
-        refreshed_response = self.client.get(self.url)
+        refreshed_response = self.client.get(self.url, {"q": "new-application"})
 
         self.assertEqual(refreshed_response.status_code, 200)
         self.assertIn("no-store", refreshed_response["Cache-Control"])
         self.assertIn(
-            {"value": str(application.pk), "label": application.name},
+            {"value": str(application.pk), "label": "New application (new-application)"},
             refreshed_response.json()["options"],
         )
 
-    def test_skips_applications_without_direction(self):
-        Application.objects.create(code="app-3", name="Sans direction", business_direction=None)
+    def test_includes_applications_without_direction(self):
+        application = Application.objects.create(code="app-3", name="Sans direction", business_direction=None)
         self.client.force_login(self.staff)
-        response = self.client.get(self.url)
+        response = self.client.get(self.url, {"q": "app-3"})
         self.assertEqual(response.status_code, 200)
         payload = response.json()
-        option_labels = [option["label"] for option in payload["options"]]
-        self.assertNotIn("Sans direction", option_labels)
+        self.assertEqual(
+            payload["options"],
+            [{"value": str(application.pk), "label": "Sans direction (app-3)"}],
+        )
 
 
 class MyApplicationOptionsViewTest(TestCase):
@@ -350,15 +396,15 @@ class MyApplicationOptionsViewTest(TestCase):
 
         self.assertEqual(response.status_code, 302)
 
-    def test_returns_at_most_thirty_visible_applications(self):
+    def test_returns_at_most_twenty_visible_applications(self):
         self.client.force_login(self.owner)
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
-        self.assertEqual(len(payload["options"]), 30)
+        self.assertEqual(len(payload["options"]), 20)
         self.assertTrue(payload["has_more"])
-        self.assertEqual(payload["max_results"], 30)
+        self.assertEqual(payload["max_results"], 20)
 
     def test_search_is_server_side_and_visibility_scoped(self):
         self.client.force_login(self.owner)
@@ -368,6 +414,42 @@ class MyApplicationOptionsViewTest(TestCase):
 
         self.assertEqual(len(visible_response.json()["options"]), 1)
         self.assertEqual(hidden_response.json()["options"], [])
+
+    def test_my_applications_search_matches_partial_code_or_name(self):
+        self.client.force_login(self.owner)
+        url = reverse("dat:my_applications")
+
+        for query in ("  BLE-34  ", "cATion 34"):
+            with self.subTest(query=query):
+                response = self.client.get(url, {"q": query})
+
+                self.assertEqual(response.status_code, 200)
+                self.assertQuerySetEqual(response.context["object_list"], [self.applications[34]])
+                self.assertEqual(response.context["total_applications"], 1)
+                self.assertContains(response, f'value="{query}"')
+
+    def test_my_applications_search_excludes_hidden_matches(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(reverse("dat:my_applications"), {"q": self.hidden_application.code})
+
+        self.assertQuerySetEqual(response.context["object_list"], [])
+        self.assertEqual(response.context["total_applications"], 0)
+        self.assertContains(response, "Aucune application trouvée.")
+
+    def test_my_applications_search_leaves_list_unfiltered_for_empty_or_short_query(self):
+        self.client.force_login(self.owner)
+        url = reverse("dat:my_applications")
+
+        for query, too_short in [("", False), ("  ", False), ("  vI  ", True)]:
+            with self.subTest(query=query):
+                response = self.client.get(url, {"q": query})
+
+                self.assertQuerySetEqual(response.context["object_list"], self.applications)
+                self.assertEqual(response.context["total_applications"], len(self.applications))
+                if too_short:
+                    self.assertContains(response, "La recherche nécessite au moins 3 caractères.")
+                else:
+                    self.assertNotContains(response, "La recherche nécessite au moins 3 caractères.")
 
     def test_my_dat_application_filter_accepts_uuid(self):
         selected_application = self.applications[34]
@@ -461,7 +543,7 @@ class TopbarSearchViewTest(TestCase):
         payload = response.json()
         self.assertTrue(payload["results"])
         self.assertTrue(all(item["type"] == "dat" for item in payload["results"]))
-        self.assertIn("DAT-INV-001", [item["label"] for item in payload["results"]])
+        self.assertIn("Inventory Platform (inventory-core) - DAT-INV-001", [item["label"] for item in payload["results"]])
 
     def test_returns_only_top_ten_results(self):
         for index in range(12):
@@ -546,6 +628,23 @@ class SearchPageViewTest(TestCase):
         self.assertTrue(response.context["search_results"])
         self.assertTrue(all(item["type"] == "application" for item in response.context["search_results"]))
 
+    def test_advanced_application_filter_uses_shared_application_picker(self):
+        self.client.force_login(self.staff)
+        response = self.client.get(
+            self.url,
+            {"application": self.application.pk, "applications": "0", "dats": "1"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-application-picker="true"')
+        self.assertContains(response, "Rechercher une application (code ou nom)")
+        self.assertContains(response, 'js/application_picker.js')
+        self.assertContains(response, self.application.name_with_code())
+        self.assertEqual(
+            response.context["filter_form"].fields["application"].queryset.count(),
+            1,
+        )
+
     def test_requires_at_least_one_filter(self):
         self.client.force_login(self.staff)
         response = self.client.get(
@@ -598,6 +697,119 @@ class DatCreationPermissionTest(TestCase):
         self.assertEqual(response.status_code, 200)
 
 
+class DatUpdatePermissionTest(TestCase):
+    def setUp(self) -> None:
+        self.role = create_role(DAT_PORTEUR_ROLE_SLUG, "Porteur de la demande")
+        self.owner = get_user_model().objects.create_user(
+            username="update-owner", password="pwd", role=self.role,
+        )
+        self.other = get_user_model().objects.create_user(
+            username="update-other", password="pwd", role=self.role,
+        )
+        self.admin = get_user_model().objects.create_user(
+            username="update-admin", password="pwd", is_staff=True,
+        )
+        self.referent = get_user_model().objects.create_user(
+            username="update-referent",
+            password="pwd",
+            role=create_role("architecte-referent", "Architecte référent"),
+        )
+        self.application = Application.objects.create(
+            code="update-app",
+            name="Update App",
+            business_direction=get_default_business_direction(),
+        )
+        self.dat = DAT.objects.create(
+            reference="DAT-UPDATE-1",
+            title="Original title",
+            application=self.application,
+            owner=self.owner,
+        )
+        DATParticipant.objects.create(dat=self.dat, role=self.role, user=self.owner)
+        self.url = reverse("dat:dat_change", args=[self.dat.pk])
+        self.data = {
+            "reference": self.dat.reference,
+            "title": "Updated title",
+            "application": self.application.pk,
+            "description": "Updated description",
+            "secure_export_requires_dual_admin_approval": "on",
+            DATForm.participant_field_name(DAT_PORTEUR_ROLE_SLUG): self.owner.pk,
+            DATForm.participant_field_name("architecte-referent"): self.referent.pk,
+        }
+
+    def _set_status(self, status):
+        instance = ensure_workflow_instance(self.dat)
+        instance.current_state = status
+        instance.save(update_fields=["current_state"])
+        DAT.objects.filter(pk=self.dat.pk).update(status=status, title="Original title")
+
+    def test_owner_can_open_edit_form_in_owner_editable_states(self):
+        self.client.force_login(self.owner)
+        for status in (DATStatus.NOUVELLE_DEMANDE, DATStatus.EN_COURS, DATStatus.RESERVE):
+            with self.subTest(status=status):
+                self._set_status(status)
+                response = self.client.get(self.url)
+                self.assertEqual(response.status_code, 200)
+                self.assertTemplateUsed(response, "dat/dat_form.html")
+                self.assertContains(self.client.get(reverse("dat:my_list")), self.url)
+
+    def test_owner_can_save_changes_in_owner_editable_states(self):
+        self.client.force_login(self.owner)
+        for status in (DATStatus.NOUVELLE_DEMANDE, DATStatus.EN_COURS, DATStatus.RESERVE):
+            with self.subTest(status=status):
+                self._set_status(status)
+                response = self.client.post(self.url, self.data)
+                self.assertEqual(response.status_code, 302)
+                self.dat.refresh_from_db()
+                self.assertEqual(self.dat.title, "Updated title")
+                self.assertEqual(self.dat.description, "Updated description")
+                self.assertEqual(self.dat.owner, self.owner)
+                self.assertEqual(self.dat.status, ensure_workflow_instance(self.dat).current_state)
+
+    def test_owner_cannot_edit_after_closure(self):
+        self.client.force_login(self.owner)
+        for status in (DATStatus.VALIDER, DATStatus.REFUSE):
+            with self.subTest(status=status):
+                self._set_status(status)
+                self.assertEqual(self.client.get(self.url).status_code, 403)
+                self.assertEqual(self.client.post(self.url, self.data).status_code, 403)
+                self.dat.refresh_from_db()
+                self.assertEqual(self.dat.title, "Original title")
+                self.assertNotContains(self.client.get(reverse("dat:my_list")), self.url)
+
+    def test_other_porteur_cannot_edit_unassigned_dat(self):
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+        self.assertEqual(self.client.post(self.url, self.data).status_code, 404)
+        self.dat.refresh_from_db()
+        self.assertEqual(self.dat.title, "Original title")
+
+    def test_participant_who_is_not_owner_cannot_edit_dat(self):
+        DATParticipant.objects.filter(dat=self.dat, role=self.role).update(user=self.other)
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertEqual(self.client.post(self.url, self.data).status_code, 403)
+        self.dat.refresh_from_db()
+        self.assertEqual(self.dat.title, "Original title")
+        self.assertNotContains(self.client.get(reverse("dat:my_list")), self.url)
+
+    def test_admin_can_still_edit_closed_dat(self):
+        self._set_status(DATStatus.VALIDER)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+        response = self.client.post(self.url, self.data)
+        self.assertEqual(response.status_code, 302)
+        self.dat.refresh_from_db()
+        self.assertEqual(self.dat.title, "Updated title")
+
+    def test_owner_cannot_delete_dat_or_edit_application(self):
+        self.client.force_login(self.owner)
+        delete_url = reverse("dat:dat_delete", args=[self.dat.pk])
+        self.assertEqual(self.client.post(delete_url).status_code, 403)
+        application_url = reverse("dat:application_change", args=[self.application.pk])
+        self.assertEqual(self.client.get(application_url).status_code, 403)
+
+
 class DatCreationNotificationTest(SimpleTestCase):
     def test_dat_creation_emits_one_success_notification(self):
         from .views import DATCreateView
@@ -629,6 +841,29 @@ class DatCreationNotificationTest(SimpleTestCase):
             [str(message) for message in get_messages(request)],
             ["Le DAT a été créé avec succès."],
         )
+
+
+class FrenchMaterialCrudMessagesTest(SimpleTestCase):
+    def test_generic_material_create_and_update_toasts_are_french(self):
+        cases = (
+            (dat_views.ApplicationCreateView, "Enregistrement créé avec succès."),
+            (dat_views.ApplicationUpdateView, "Enregistrement mis à jour avec succès."),
+            (dat_views.DATUpdateView, "Enregistrement mis à jour avec succès."),
+        )
+        for view_class, expected_message in cases:
+            with self.subTest(view=view_class.__name__):
+                request = SimpleNamespace()
+                view = view_class()
+                view.request = request
+                with mock.patch("cintafactory.french_messages.messages.success") as add_success:
+                    view.message_user()
+                add_success.assert_called_once_with(request, expected_message)
+
+    def test_dat_and_application_crud_use_french_material_delete_view(self):
+        from cintafactory.french_messages import FrenchDeleteView
+
+        self.assertIs(dat_views.DATViewSet.delete_view_class, FrenchDeleteView)
+        self.assertIs(dat_views.ApplicationViewSet.delete_view_class, FrenchDeleteView)
 
 
 class ApplicationManagementPaginationTest(TestCase):
@@ -769,6 +1004,11 @@ class DatImportViewTest(TestCase):
         self.client.force_login(self.admin)
         response = self.client.post(self.url, {"data_file": upload})
         self.assertEqual(response.status_code, 302)
+        notification_text = [str(message) for message in get_messages(response.wsgi_request)]
+        self.assertEqual(
+            notification_text[0],
+            "Le DAT « Application Import (app-import) - DAT-IMPORT-001 - DAT importé » a été importé avec succès.",
+        )
         imported = DAT.objects.get(reference=payload["dat"]["reference"])
         self.assertEqual(imported.title, payload["dat"]["title"])
         self.assertEqual(imported.application, self.application)
@@ -850,7 +1090,7 @@ class DatVisibilityRestrictionTest(TestCase):
         response = self.client.get(reverse("dat:dat_detail", args=[self.dat.pk]))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Visibility DAT")
-        self.assertContains(response, "Validation actuelle")
+        self.assertContains(response, "Approbations du dossier")
 
     def test_admin_can_view_any_dat_detail(self):
         self.client.force_login(self.admin)
@@ -870,8 +1110,13 @@ class DatVisibilityRestrictionTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["selected_section_slug"], "architecture")
         content = response.content.decode()
-        self.assertIn('class="dat-section-status-pill chip dat-section-link"', content)
-        self.assertNotIn('class="dat-section-status-pill chip dat-section-link">\n        <div', content)
+        self.assertInHTML(
+            '<a href="?section=architecture" '
+            'class="dat-section-link active-section" '
+            'aria-current="page">Architecture</a>',
+            content,
+        )
+        self.assertContains(response, 'id="section-architecture"')
 
     def test_unassigned_user_cannot_view_my_detail_page(self):
         self.client.force_login(self.other)
@@ -884,7 +1129,7 @@ class DatVisibilityRestrictionTest(TestCase):
         response = self.client.get(reverse("dat:my_detail", args=[self.dat.pk]))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Visibility DAT")
-        self.assertContains(response, "Validation actuelle")
+        self.assertContains(response, "Approbations du dossier")
         self.assertContains(response, self.other.username)
 
     def test_admin_can_view_my_detail_page(self):
@@ -892,7 +1137,7 @@ class DatVisibilityRestrictionTest(TestCase):
         response = self.client.get(reverse("dat:my_detail", args=[self.dat.pk]))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Visibility DAT")
-        self.assertContains(response, "Validation actuelle")
+        self.assertContains(response, "Approbations du dossier")
 
     def _assign_role(self, user, slug):
         role = self.roles[slug]
@@ -920,7 +1165,7 @@ class DatVisibilityRestrictionTest(TestCase):
         response_with_role = self.client.get(detail_url)
         self.assertNotContains(response_with_role, "Passer à l'étape suivante")
 
-    def test_reviewer_can_validate_from_validation_section(self):
+    def test_legacy_decision_cannot_bypass_node_approvals(self):
         referent = get_user_model().objects.create_user(username="referent-user", password="pwd")
         dat = DAT.objects.create(
             reference="DAT-VIS-REFERENT",
@@ -939,7 +1184,7 @@ class DatVisibilityRestrictionTest(TestCase):
         )
         self.assertRedirects(response, reverse("dat:my_detail", args=[dat.pk]))
         dat.refresh_from_db()
-        self.assertEqual(dat.status, DATStatus.VALIDER)
+        self.assertNotEqual(dat.status, DATStatus.VALIDER)
 
     def test_list_only_shows_assigned_dats(self):
         DAT.objects.create(
@@ -965,12 +1210,44 @@ class DatVisibilityRestrictionTest(TestCase):
         self.assertContains(response, "DAT-VIS-3")
         self.assertNotContains(response, "DAT-VIS-2")
 
+        with mock.patch.object(dat_views.DatList, "paginate_by", 1):
+            first_page = self.client.get(reverse("dat:my_list"))
+            second_page = self.client.get(reverse("dat:my_list"), {"page": 2})
+        self.assertContains(first_page, 'data-tooltip="BESOIN(S) · Non commencé · other-user"')
+        self.assertNotContains(first_page, 'data-tooltip="BESOIN(S) · Non commencé · owner-user"')
+        self.assertContains(second_page, 'data-tooltip="BESOIN(S) · Non commencé · owner-user"')
+        self.assertNotContains(second_page, 'data-tooltip="BESOIN(S) · Non commencé · other-user"')
+
         self.client.force_login(self.other)
         response_other = self.client.get(reverse("dat:my_list"))
         self.assertEqual(response_other.status_code, 200)
         self.assertContains(response_other, "DAT-VIS-2")
         self.assertNotContains(response_other, "DAT-VIS-1")
         self.assertContains(response_other, "DAT-VIS-3")
+
+    def test_my_list_uses_saved_legacy_section_statuses_without_writing(self):
+        from workflows.models import WorkflowInstance
+
+        status_part = DATPart.objects.get(sub_section__section__dat=self.dat, key="suivi_sections")
+        rows = [
+            {"section": "ARCHITECTURE", "statut": "valide"},
+            {"section_slug": "cybersecurite", "statut": "bloque"},
+            {"section_slug": "exploitation", "statut": "en_cours"},
+        ]
+        status_part.update_value(rows)
+        DATPart.objects.get(sub_section__section__dat=self.dat, key="nom_projet").update_value("Projet")
+
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("dat:my_list"))
+        self.assertContains(response, 'id="dat-list-section-tooltip" class="wf-tooltip" hidden')
+        self.assertContains(response, 'data-tooltip="ARCHITECTURE · Validé · Non affecté"')
+        self.assertContains(response, 'data-tooltip="CYBERSÉCURITÉ · Bloqué · Non affecté"')
+        self.assertContains(response, 'data-tooltip="EXPLOITATION · Non commencé · Non affecté"')
+        self.assertContains(response, 'data-tooltip="INFORMATIONS GÉNÉRALES · En cours · owner-user"')
+        self.assertNotContains(response, 'data-tooltip="VALIDATION ·')
+        self.assertEqual(DATPart.objects.get(pk=status_part.pk).value, rows)
+        self.assertFalse(WorkflowInstance.objects.filter(object_id=str(self.dat.pk)).exists())
+
 
 class DatParticipantAssignmentFormTest(TestCase):
     def setUp(self) -> None:
@@ -1046,6 +1323,104 @@ class DatParticipantAssignmentFormTest(TestCase):
             participant = dat.participants.get(role__slug=slug)
             expected_user = self.users[slug]
             self.assertEqual(participant.user, expected_user)
+
+    def test_create_form_allocates_only_when_reference_is_blank(self):
+        self.client.force_login(self.porteur)
+        url = "/dat/manage/dats/crud/add/"
+        form_page = self.client.get(url)
+        self.assertContains(form_page, "Laissez vide pour attribuer la prochaine version")
+        self.assertContains(form_page, 'data-remote-select-lazy="true"')
+        self.assertContains(form_page, "Rechercher une application (code ou nom)")
+        self.assertContains(form_page, "Créer une application")
+        self.assertNotContains(form_page, "Actualiser la liste")
+        html = form_page.content.decode()
+        self.assertLess(html.index('id="id_application"'), html.index('id="id_reference"'))
+        response = self.client.post(url, self._build_form_data(reference=""))
+        self.assertEqual(response.status_code, 302)
+        dat = self.application.dats.get()
+        self.assertEqual(dat.reference, "001")
+        edit = DATForm(data=self._build_form_data(reference=""), instance=dat, user=self.porteur)
+        self.assertFalse(edit.is_valid())
+        self.assertIn("reference", edit.errors)
+        dat.refresh_from_db()
+        self.assertEqual(dat.reference, "001")
+
+    def test_application_picker_uses_bounded_lazy_search_and_keeps_validation_queryset(self):
+        form = DATForm(user=self.porteur)
+        field = form.fields["application"]
+
+        self.assertEqual(field.queryset.count(), Application.objects.count())
+        self.assertEqual(
+            field.widget.attrs["data-remote-select-url"],
+            reverse("dat:application_options"),
+        )
+        self.assertEqual(field.widget.attrs["data-remote-select-limit"], str(MAX_REMOTE_SELECT_RESULTS))
+        self.assertEqual(field.widget.attrs["data-remote-select-lazy"], "true")
+        self.assertEqual([value for value, _label in field.choices if value], [])
+
+        bound_form = DATForm(data=self._build_form_data(), user=self.porteur)
+        self.assertTrue(bound_form.is_valid(), bound_form.errors)
+        self.assertEqual(
+            [str(value) for value, _label in bound_form.fields["application"].choices if value],
+            [str(self.application.pk)],
+        )
+
+        dat = DAT.objects.create(
+            reference="DAT-FORM-EDIT",
+            title="Edit form DAT",
+            application=self.application,
+            owner=self.porteur,
+        )
+        edit_form = DATForm(instance=dat, user=self.porteur)
+        self.assertEqual(
+            [str(value) for value, _label in edit_form.fields["application"].choices if value],
+            [str(self.application.pk)],
+        )
+
+    def test_creation_redirects_and_displays_one_success_notification(self):
+        self.client.force_login(self.porteur)
+
+        response = self.client.post(
+            "/dat/manage/dats/crud/add/",
+            self._build_form_data(),
+            follow=True,
+            HTTP_ACCEPT="text/vnd.turbo-stream.html, text/html, application/xhtml+xml",
+        )
+
+        self.assertEqual(response.redirect_chain, [(reverse("dat:my_list"), 302)])
+        self.assertContains(response, "DAT-FORM-1")
+        self.assertContains(response, "Le DAT a été créé avec succès.", count=1)
+        dat = DAT.objects.get(reference="DAT-FORM-1")
+        self.assertEqual(dat.owner, self.porteur)
+        self.assertEqual(dat.participants.count(), len(DAT_REQUIRED_PARTICIPANT_ROLE_SLUGS))
+
+    def test_invalid_creation_renders_errors_for_turbo_without_framework_header(self):
+        self.client.force_login(self.porteur)
+
+        response = self.client.post(
+            "/dat/manage/dats/crud/add/",
+            self._build_form_data(title=""),
+            HTTP_ACCEPT="text/vnd.turbo-stream.html, text/html, application/xhtml+xml",
+        )
+
+        self.assertContains(response, "Impossible d'enregistrer le DAT.", status_code=422)
+        self.assertIn("title", response.context["form"].errors)
+        self.assertFalse(DAT.objects.filter(reference="DAT-FORM-1").exists())
+
+    def test_creation_rolls_back_when_participant_save_fails(self):
+        from workflows.exceptions import WorkflowTransitionUnavailable
+
+        self.client.force_login(self.porteur)
+        with mock.patch.object(
+            DATForm,
+            "_save_participants",
+            side_effect=WorkflowTransitionUnavailable("Circuit indisponible."),
+        ):
+            response = self.client.post("/dat/manage/dats/crud/add/", self._build_form_data())
+
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(DAT.objects.filter(reference="DAT-FORM-1").exists())
+        self.assertEqual(list(get_messages(response.wsgi_request)), [])
 
     def test_form_updates_existing_participants(self):
         create_data = self._build_form_data()
@@ -1224,6 +1599,48 @@ class DatOverviewSectionResponsibleUpdateTest(TestCase):
                 payload[row["field_name"]] = row.get("current_user_id", "")
         return payload
 
+    def test_owner_can_edit_section_responsibles_from_general_information(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(
+            reverse("dat:my_detail", args=[self.dat.pk]),
+            {"section": "informations-generales"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        editor = response.context["section_responsible_editor"]
+        self.assertTrue(editor["can_edit"])
+        self.assertTrue(editor["has_rows"])
+        for row in editor["rows"]:
+            if row["has_options"]:
+                with self.subTest(section=row["section_slug"]):
+                    self.assertContains(response, f'<select id="{row["field_name"]}"')
+
+    def test_section_participant_cannot_edit_responsibles_with_admin_candidates(self):
+        participant = get_user_model().objects.create_user(
+            username="overview-section-participant", password="pwd",
+        )
+        section = self.dat.sections.get(metadata__slug="architecture")
+        DATSectionParticipant.objects.create(dat=self.dat, section=section, user=participant)
+        for candidate in self.dat.participants.select_related("user"):
+            DATAdmin.objects.get_or_create(dat=self.dat, user=candidate.user)
+
+        self.client.force_login(participant)
+        response = self.client.get(
+            reverse("dat:my_detail", args=[self.dat.pk]),
+            {"section": "informations-generales"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        editor = response.context["section_responsible_editor"]
+        self.assertFalse(editor["can_edit"])
+        for row in editor["rows"]:
+            with self.subTest(section=row["section_slug"]):
+                self.assertNotContains(response, f'<select id="{row["field_name"]}"')
+
+        response = self.client.post(editor["update_url"], {"section_responsible__architecture": str(participant.pk)})
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(self.dat.section_responsibles.exists())
+
     def test_owner_can_update_section_responsible_assignments(self):
         self.client.force_login(self.owner)
         architecture_section = DATSection.objects.get(dat=self.dat, metadata__slug="architecture")
@@ -1237,6 +1654,86 @@ class DatOverviewSectionResponsibleUpdateTest(TestCase):
         self.assertEqual(architecture_assignment.user, self.referent_executant)
         cyber_assignment = DATSectionResponsible.objects.get(section=cyber_section)
         self.assertEqual(cyber_assignment.user, self.rssi_user)
+
+    def test_owner_can_assign_section_responsibles_without_dat_participants(self):
+        self.dat.participants.all().delete()
+        self.client.force_login(self.owner)
+        response = self.client.get(
+            reverse("dat:my_detail", args=[self.dat.pk]),
+            {"section": "informations-generales"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        editor = response.context["section_responsible_editor"]
+        self.assertTrue(editor["can_edit"])
+        self.assertTrue(editor["has_rows"])
+        payload = {}
+        expected_assignments = {}
+        self.assertTrue(all(row["has_options"] for row in editor["rows"]))
+        for row in editor["rows"]:
+            with self.subTest(section=row["section_slug"]):
+                self.assertEqual(row["current_user_id"], "")
+                self.assertContains(response, f'<select id="{row["field_name"]}"')
+                payload[row["field_name"]] = row["options"][0]["id"]
+                expected_assignments[row["section_slug"]] = row["options"][0]["id"]
+
+        response = self.client.post(editor["update_url"], payload, follow=True)
+
+        self.assertContains(response, "Responsables des sections mis à jour.")
+        assignments = {
+            assignment.section.slug: str(assignment.user_id)
+            for assignment in self.dat.section_responsibles.select_related("section__metadata")
+        }
+        self.assertEqual(assignments, expected_assignments)
+        refreshed_rows = response.context["section_responsible_editor"]["rows"]
+        for row in refreshed_rows:
+            with self.subTest(section=row["section_slug"]):
+                self.assertEqual(row["current_user_id"], expected_assignments[row["section_slug"]])
+
+    def test_owner_can_assign_responsible_when_section_has_no_dat_participant(self):
+        urbaniste = self.dat.participants.get(role__slug="urbaniste").user
+        self.dat.participants.filter(role__slug="urbaniste").delete()
+        payload = self._build_section_responsible_payload(
+            overrides={"urbanisme": str(urbaniste.pk)},
+        )
+
+        response = self.client.post(
+            reverse("dat:my_section_responsibles_update", args=[self.dat.pk]),
+            payload,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        assignment = self.dat.section_responsibles.get(section__metadata__slug="urbanisme")
+        self.assertEqual(assignment.user, urbaniste)
+
+    def test_directory_fallback_rejects_inactive_users_and_wrong_roles(self):
+        self.dat.participants.all().delete()
+        inactive_referent = get_user_model().objects.create_user(
+            username="overview-inactive-referent", password="pwd",
+            role=self.roles["architecte-referent"], is_active=False,
+        )
+        self.client.force_login(self.owner)
+        response = self.client.get(reverse("dat:my_detail", args=[self.dat.pk]))
+        self.assertEqual(response.status_code, 200)
+        rows = response.context["section_responsible_editor"]["rows"]
+        architecture_row = next(row for row in rows if row["section_slug"] == "architecture")
+        option_ids = {option["id"] for option in architecture_row["options"]}
+        self.assertIn(str(self.referent_executant.pk), option_ids)
+        self.assertNotIn(str(inactive_referent.pk), option_ids)
+        self.assertNotIn(str(self.architect_responsable.pk), option_ids)
+
+        for candidate in (inactive_referent, self.architect_responsable):
+            with self.subTest(candidate=candidate.username):
+                payload = self._build_section_responsible_payload(
+                    overrides={"architecture": str(candidate.pk)},
+                )
+                response = self.client.post(
+                    reverse("dat:my_section_responsibles_update", args=[self.dat.pk]),
+                    payload,
+                    follow=True,
+                )
+                self.assertContains(response, "Utilisateur invalide pour la section")
+                self.assertFalse(self.dat.section_responsibles.exists())
 
     def test_owner_is_dat_admin_for_own_dat(self):
         self.assertTrue(user_is_dat_admin_for_dat(self.dat, self.owner))
@@ -1354,6 +1851,85 @@ class DatOverviewSectionResponsibleUpdateTest(TestCase):
         self.assertFalse(
             DATSectionParticipant.objects.filter(section=cyber_section).exists()
         )
+
+    def test_section_responsible_can_assign_technical_architect_without_dat_participants(self):
+        self.dat.participants.all().delete()
+        section = self.dat.sections.get(metadata__slug="architecture")
+        DATSectionResponsible.objects.create(dat=self.dat, section=section, user=self.referent_executant)
+        self.client.force_login(self.referent_executant)
+
+        response = self.client.get(
+            reverse("dat:my_detail", args=[self.dat.pk]), {"section": "informations-generales"},
+        )
+        self.assertEqual(response.status_code, 200)
+        editor = response.context["section_participant_editor"]
+        row = next(row for row in editor["rows"] if row["section_slug"] == "architecture")
+        self.assertTrue(row["can_edit"])
+        self.assertTrue(row["has_options"])
+        option_ids = {option["id"] for option in row["options"]}
+        self.assertIn(str(self.architect_responsable.pk), option_ids)
+        self.assertNotIn(str(self.referent_executant.pk), option_ids)
+        self.assertContains(response, f'<select id="{row["field_name"]}"')
+
+        response = self.client.post(
+            editor["update_url"], {row["field_name"]: str(self.architect_responsable.pk)}, follow=True,
+        )
+        self.assertContains(response, "Participants des sections mis à jour.")
+        self.assertEqual(self.dat.section_participants.get(section=section).user, self.architect_responsable)
+        self.assertEqual(self.dat.section_responsibles.get(section=section).user, self.referent_executant)
+        refreshed_row = next(
+            row for row in response.context["section_participant_editor"]["rows"]
+            if row["section_slug"] == "architecture"
+        )
+        self.assertEqual(refreshed_row["current_user_id"], str(self.architect_responsable.pk))
+        self.assertTrue(section.can_user_edit(self.architect_responsable))
+
+        response = self.client.get(reverse("dat:my_list"))
+        self.assertEqual(response.status_code, 200)
+        listed_dat = next(dat for dat in response.context["object_list"] if dat.pk == self.dat.pk)
+        self.assertTrue(listed_dat.has_technical_architect)
+        self.assertContains(response, "Architecte technique affecté")
+
+    def test_participant_directory_rejects_inactive_users_and_wrong_roles(self):
+        self.dat.participants.filter(role__slug="architecte-technique").delete()
+        section = self.dat.sections.get(metadata__slug="architecture")
+        DATSectionResponsible.objects.create(dat=self.dat, section=section, user=self.referent_executant)
+        inactive_architect = get_user_model().objects.create_user(
+            username="overview-inactive-architect", password="pwd",
+            role=self.roles["architecte-technique"], is_active=False,
+        )
+        self.client.force_login(self.referent_executant)
+        response = self.client.get(reverse("dat:my_detail", args=[self.dat.pk]))
+        self.assertEqual(response.status_code, 200)
+        editor = response.context["section_participant_editor"]
+        row = next(row for row in editor["rows"] if row["section_slug"] == "architecture")
+        option_ids = {option["id"] for option in row["options"]}
+        self.assertIn(str(self.architect_responsable.pk), option_ids)
+        for candidate in (inactive_architect, self.referent_executant, self.rssi_user):
+            with self.subTest(candidate=candidate.username):
+                self.assertNotIn(str(candidate.pk), option_ids)
+                response = self.client.post(
+                    editor["update_url"], {row["field_name"]: str(candidate.pk)}, follow=True,
+                )
+                self.assertContains(response, "Utilisateur invalide pour la section")
+                self.assertFalse(self.dat.section_participants.filter(section=section).exists())
+
+    def test_unassigned_referent_cannot_assign_technical_architect(self):
+        other_referent = get_user_model().objects.create_user(
+            username="overview-other-referent", password="pwd", role=self.roles["architecte-referent"],
+        )
+        cyber_section = self.dat.sections.get(metadata__slug="cybersecurite")
+        DATSectionParticipant.objects.create(dat=self.dat, section=cyber_section, user=other_referent)
+        self.client.force_login(other_referent)
+        response = self.client.get(reverse("dat:my_detail", args=[self.dat.pk]))
+        self.assertEqual(response.status_code, 200)
+        editor = response.context["section_participant_editor"]
+        row = next(row for row in editor["rows"] if row["section_slug"] == "architecture")
+        self.assertFalse(row["can_edit"])
+        self.assertNotContains(response, f'<select id="{row["field_name"]}"')
+        response = self.client.post(editor["update_url"], {row["field_name"]: str(self.architect_responsable.pk)})
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self.dat.section_participants.filter(section__metadata__slug="architecture").exists())
 
     def test_forced_section_roles_are_enforced_in_editor_options(self):
         self.client.force_login(self.owner)
@@ -1701,6 +2277,92 @@ class DatSectionIntegrationTest(TestCase):
         self.assertIn(entry.label, content)
         self.assertIn("Nouveau besoin prioritaire", content)
 
+    def test_owner_can_edit_general_information_and_needs_without_assignments(self):
+        self.dat.participants.all().delete()
+        self.dat.section_participants.all().delete()
+        self.client.force_login(self.porteur)
+
+        cases = (
+            ("informations-generales", "informations-administratives", "nom_projet", False),
+            ("besoins", "detail-besoin", "besoin_creation", True),
+        )
+        for section_slug, sub_section_slug, entry_key, ajax in cases:
+            with self.subTest(section=section_slug):
+                section = self.dat.sections.get(metadata__slug=section_slug)
+                response = self.client.get(
+                    reverse("dat:my_detail", args=[self.dat.pk]),
+                    {"section": section_slug},
+                )
+                self.assertEqual(response.status_code, 200)
+                for sub_section in section.sub_sections.all():
+                    edit_url = reverse(
+                        "dat:sub_section_edit", args=[self.dat.pk, section_slug, sub_section.slug],
+                    )
+                    self.assertContains(response, f'data-edit-url="{edit_url}"')
+
+                sub_section = section.sub_sections.get(slug=sub_section_slug)
+                entry = sub_section.parts.get(key=entry_key)
+                edit_url = reverse("dat:sub_section_edit", args=[self.dat.pk, section_slug, sub_section_slug])
+                self.assertEqual(self.client.get(edit_url).status_code, 200)
+                value = f"Contenu du porteur : {section_slug}"
+                headers = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"} if ajax else {}
+                response = self.client.post(edit_url, {entry.form_field_name(): value}, **headers)
+                self.assertEqual(response.status_code, 200 if ajax else 302)
+                if ajax:
+                    self.assertTrue(response.json()["success"])
+                entry.refresh_from_db()
+                self.assertEqual(entry.value, value)
+
+    def test_other_porteur_cannot_edit_general_information_or_needs(self):
+        other_porteur = get_user_model().objects.create_user(
+            username="sections-other-porteur", password="pwd", role=self.roles["porteur-demande"],
+        )
+        DATAdmin.objects.create(dat=self.dat, user=other_porteur)
+        self.client.force_login(other_porteur)
+
+        for section_slug in ("informations-generales", "besoins"):
+            with self.subTest(section=section_slug):
+                section = self.dat.sections.get(metadata__slug=section_slug)
+                sub_section = section.sub_sections.order_by("order", "id").first()
+                entry = sub_section.parts.first()
+                original_value = entry.value
+                edit_url = reverse("dat:sub_section_edit", args=[self.dat.pk, section_slug, sub_section.slug])
+                response = self.client.get(
+                    reverse("dat:my_detail", args=[self.dat.pk]), {"section": section_slug},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertNotContains(response, f'data-edit-url="{edit_url}"')
+                self.assertEqual(self.client.get(edit_url).status_code, 403)
+                self.assertEqual(
+                    self.client.post(edit_url, {entry.form_field_name(): "Modification interdite"}).status_code,
+                    403,
+                )
+                entry.refresh_from_db()
+                self.assertEqual(entry.value, original_value)
+
+    def test_owner_cannot_edit_other_sections_without_assignment(self):
+        self.client.force_login(self.porteur)
+        for section in self.dat.sections.exclude(metadata__slug__in=("informations-generales", "besoins")):
+            with self.subTest(section=section.slug):
+                self.assertFalse(section.can_user_edit(self.porteur))
+                sub_section = section.sub_sections.order_by("order", "id").first()
+                self.assertFalse(sub_section.can_user_edit(self.porteur))
+                edit_url = reverse("dat:sub_section_edit", args=[self.dat.pk, section.slug, sub_section.slug])
+                self.assertEqual(self.client.get(edit_url).status_code, 403)
+                self.assertEqual(self.client.post(edit_url, {}).status_code, 403)
+
+    def test_owner_cannot_edit_initial_sections_when_workflow_is_terminal(self):
+        self.dat.section_participants.all().delete()
+        self.client.force_login(self.porteur)
+        with mock.patch("dat.views.workflow_has_capability", return_value=True):
+            for section_slug in ("informations-generales", "besoins"):
+                with self.subTest(section=section_slug):
+                    section = self.dat.sections.get(metadata__slug=section_slug)
+                    sub_section = section.sub_sections.order_by("order", "id").first()
+                    edit_url = reverse("dat:sub_section_edit", args=[self.dat.pk, section_slug, sub_section.slug])
+                    self.assertEqual(self.client.get(edit_url).status_code, 403)
+                    self.assertEqual(self.client.post(edit_url, {}).status_code, 403)
+
     def _prepare_sub_section_with_entry(self):
         section = self.dat.sections.get(metadata__slug="besoins")
         sub_section = section.sub_sections.filter(slug="detail-besoin").first() or section.sub_sections.first()
@@ -1762,6 +2424,23 @@ class DatSectionIntegrationTest(TestCase):
 
 
 class CreateSchemaDiagramViewTest(TestCase):
+    MULTIFLUX_XML = """
+        <mxGraphModel><root>
+            <object id="src" objectType="brique" labelBrique="API"/>
+            <object id="dst" objectType="brique" labelBrique="Proxy"/>
+            <object id="flow" objectType="flux" idflux="FG02" protocole="multi">
+                <mxCell edge="1" source="src" target="dst"/>
+            </object>
+            <object id="legend" objectType="cartoucheMultiFlux" label="FG01..FG04"/>
+            <object id="http" objectType="flux" idflux="1" protocole="HTTP" port="80">
+                <mxCell edge="1" parent="legend"/>
+            </object>
+            <object id="https" objectType="flux" idflux="2" protocole="HTTPS" port="443">
+                <mxCell edge="1" parent="legend"/>
+            </object>
+        </root></mxGraphModel>
+    """
+
     def setUp(self) -> None:
         self.user = get_user_model().objects.create_user(
             username="diagram-staff",
@@ -1784,6 +2463,7 @@ class CreateSchemaDiagramViewTest(TestCase):
         architecture_section = self.dat.sections.get(metadata__slug="architecture")
         DATSectionParticipant.objects.create(dat=self.dat, section=architecture_section, user=self.user)
         self.url = reverse("dat:schema_create_diagram", args=[self.dat.pk])
+        self.parse_url = reverse("dat:schema_parse_diagram", args=[self.dat.pk])
 
     def test_rejects_invalid_diagram_title(self):
         self.client.force_login(self.user)
@@ -1830,7 +2510,7 @@ class CreateSchemaDiagramViewTest(TestCase):
         diagram_payload = payload.get("diagram") or {}
         self.assertIn("DAT-DIAG-1", diagram_payload.get("title", ""))
         diagram = DrawIODiagram.objects.get(pk=diagram_payload.get("id"))
-        self.assertTrue(diagram.title.startswith("DAT-DIAG-1"))
+        self.assertEqual(diagram.title, f"{self.dat.display_reference()} - Schéma")
 
     def test_allows_when_schema_sub_section_is_editable_even_if_section_is_not(self):
         role_section = ensure_role("test-section-role", "Section Role")
@@ -1954,6 +2634,139 @@ class CreateSchemaDiagramViewTest(TestCase):
         self.assertTrue(payload.get("ok"))
         self.assertEqual(payload["diagram"]["title"], "Cartographie depuis referer")
 
+    def test_parse_returns_missing_diagrams_for_invalid_or_empty_json(self):
+        self.client.force_login(self.user)
+        for body in (b"{", b"{}"):
+            with self.subTest(body=body):
+                response = self.client.post(self.parse_url, data=body, content_type="application/json")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["error"], "missing_diagrams")
+
+    def test_parse_rejects_malformed_and_unsafe_reference_lists(self):
+        self.client.force_login(self.user)
+        for payload in (
+            {"diagram_ids": "not-a-list"},
+            {"diagram_ids": ["not-a-uuid"]},
+            {"likec4_paths": ["../outside.c4"]},
+        ):
+            with self.subTest(payload=payload):
+                response = self.client.post(
+                    self.parse_url,
+                    data=json.dumps(payload),
+                    content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 404)
+
+    def test_parse_resolves_every_diagram_before_reading_any_source(self):
+        self.client.force_login(self.user)
+        first_id, second_id = uuid.uuid4(), uuid.uuid4()
+        first_diagram = SimpleNamespace(read_xml=mock.Mock(return_value="<diagram />"))
+        with (
+            mock.patch.object(dat_views, "get_dat_diagram", side_effect=[first_diagram, Http404]),
+            mock.patch.object(dat_views, "parse_architecture_diagram") as parse_architecture,
+        ):
+            response = self.client.post(
+                self.parse_url,
+                data=json.dumps({"diagram_ids": [str(first_id), str(second_id)]}),
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 404)
+        first_diagram.read_xml.assert_not_called()
+        parse_architecture.assert_not_called()
+
+    def test_parse_stops_when_likec4_graph_exceeds_safe_limit(self):
+        self.client.force_login(self.user)
+        with (
+            mock.patch.object(dat_views, "get_dat_diagram", return_value=SimpleNamespace()),
+            mock.patch.object(dat_views, "_fetch_likec4_flow_matrix", return_value={"error": "graph_too_large"}),
+        ):
+            response = self.client.post(
+                self.parse_url,
+                data=json.dumps({"likec4_paths": ["diagrams/schema.c4"]}),
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(response.json()["error"], "graph_too_large")
+
+    def test_parse_updates_schema_repeaters_for_authorized_diagram(self):
+        self.client.force_login(self.user)
+        diagram_id = uuid.uuid4()
+        diagram = SimpleNamespace(read_xml=mock.Mock(return_value="<diagram />"))
+        briques = [{"name": "API"}]
+        flux = [{"source": "API", "target": "Database"}]
+        with (
+            mock.patch.object(dat_views, "get_dat_diagram", return_value=diagram),
+            mock.patch.object(dat_views, "parse_architecture_diagram", return_value=(briques, flux)) as parse_architecture,
+            mock.patch.object(dat_views, "dedupe_architecture_rows", return_value=(briques, flux)),
+            mock.patch.object(dat_views, "_update_repeater_part", return_value=(False, {})) as update_part,
+        ):
+            response = self.client.post(
+                self.parse_url,
+                data=json.dumps({"diagram_ids": [str(diagram_id)]}),
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["parsed"], {"flux": 1, "briques": 1})
+        parse_architecture.assert_called_once_with("<diagram />", deduplicate=False)
+        self.assertEqual(update_part.call_count, 2)
+
+    def test_generation_persists_both_multiflux_ports_and_is_idempotent(self):
+        architecture = self.dat.sections.get(metadata__slug="architecture")
+        schemas = architecture.sub_sections.get(slug="schemas").parts.get(key="schemas")
+        flux_part = architecture.sub_sections.get(slug="flux").parts.get(key="flux")
+        legend = DrawIODiagram.objects.create(title="Avec légende", dat=self.dat, owner=self.user)
+        other = DrawIODiagram.objects.create(title="Autre fichier", dat=self.dat, owner=self.user)
+        schemas.update_value([
+            {"nom_schema": diagram.title, "schema_systeme": "drawio", "diagramme_id": str(diagram.pk)}
+            for diagram in (legend, other)
+        ])
+        xml_by_id = {
+            legend.pk: self.MULTIFLUX_XML,
+            other.pk: '<mxGraphModel><root><object objectType="flux" idflux="FG03" protocole="multi"/></root></mxGraphModel>',
+        }
+        self.client.force_login(self.user)
+        with mock.patch.object(DrawIODiagram, "read_xml", autospec=True, side_effect=lambda obj: xml_by_id[obj.pk]):
+            response = self.client.post(self.parse_url, data="{}", content_type="application/json")
+            repeat = self.client.post(self.parse_url, data="{}", content_type="application/json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["parsed"], {"flux": 2, "briques": 2})
+        self.assertTrue(response.json()["updated"]["flux"])
+        rows = DATPart.objects.get(pk=flux_part.pk).value
+        self.assertEqual(
+            [(row["flux_id"], row["source"], row["cible"], row["protocole"], row["port"]) for row in rows],
+            [("FG02", "API", "Proxy", "HTTP", "80"), ("FG02", "API", "Proxy", "HTTPS", "443")],
+        )
+        for row in rows:
+            self.assertCountEqual(row, FLUX_COLUMNS)
+        self.assertEqual(repeat.status_code, 200)
+        self.assertEqual(repeat.json()["parsed"], response.json()["parsed"])
+        self.assertEqual(repeat.json()["updated"], {"flux": False, "briques": False})
+
+    def test_multiflux_limit_preserves_existing_table(self):
+        architecture = self.dat.sections.get(metadata__slug="architecture")
+        flux_part = architecture.sub_sections.get(slug="flux").parts.get(key="flux")
+        existing = [{"flux_id": "F1", "port": "22"}]
+        flux_part.update_value(existing)
+        diagram = SimpleNamespace(read_xml=mock.Mock(return_value=self.MULTIFLUX_XML))
+        self.client.force_login(self.user)
+        with (
+            mock.patch.object(dat_views, "get_dat_diagram", return_value=diagram),
+            mock.patch("dat.drawio_parser.MAX_MULTIFLUX_ROWS", 1),
+        ):
+            response = self.client.post(
+                self.parse_url,
+                data=json.dumps({"diagram_ids": [str(uuid.uuid4())]}),
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(response.json()["error"], "graph_too_large")
+        self.assertEqual(DATPart.objects.get(pk=flux_part.pk).value, existing)
+
 
 class DatPdfExportNotificationTest(TestCase):
     def setUp(self) -> None:
@@ -1970,6 +2783,7 @@ class DatPdfExportNotificationTest(TestCase):
             application=self.application,
             status=DATStatus.NOUVELLE_DEMANDE,
             owner=self.user,
+            secure_export_requires_dual_admin_approval=False,
         )
         self.client.force_login(self.user)
 
@@ -2259,6 +3073,82 @@ class DatReserveNotificationTest(TestCase):
             ).exists()
         )
 
+    def test_reserve_author_does_not_receive_own_validation_notification(self):
+        self._set_reserve()
+        self.client.force_login(self.assignee)
+
+        response = self.client.post(self.status_url, data={"status": SECTION_STATUS_VALIDATED_VALUE})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(
+            UserNotification.objects.filter(
+                user=self.assignee,
+                notification_type__title="Réserve à lever",
+            ).exists()
+        )
+
+    def test_section_responsible_can_record_responsible_validation(self):
+        self.client.force_login(self.assignee)
+        assignee_response = self.client.post(
+            self.status_url,
+            data={"status": SECTION_STATUS_VALIDATED_VALUE},
+        )
+        self.assertEqual(assignee_response.status_code, 302)
+
+        self.client.force_login(self.manager)
+        responsible_url = reverse(
+            "dat:section_responsible_status",
+            args=[self.dat.pk, self.section_slug],
+        )
+        response = self.client.post(
+            responsible_url,
+            data={"status": SECTION_STATUS_VALIDATED_VALUE},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        status_part = dat_views._find_section_status_part(DAT.objects.get(pk=self.dat.pk))
+        architecture_row = next(
+            row for row in status_part.value if row.get("section_slug") == self.section_slug
+        )
+        self.assertEqual(architecture_row["statut_responsable"], SECTION_STATUS_VALIDATED_VALUE)
+
+    def test_reserve_author_can_clear_own_reserve(self):
+        self._set_reserve()
+        clear_url = reverse("dat:section_reserve_clear", args=[self.dat.pk, self.section_slug])
+
+        response = self.client.post(clear_url)
+
+        self.assertEqual(response.status_code, 302)
+        status_part = dat_views._find_section_status_part(DAT.objects.get(pk=self.dat.pk))
+        architecture_row = next(
+            row for row in status_part.value if row.get("section_slug") == self.section_slug
+        )
+        self.assertEqual(architecture_row["reserve_message"], "")
+        self.assertIsNone(architecture_row["reserve_by_id"])
+
+    def test_reserve_author_can_update_own_reserve(self):
+        self._set_reserve()
+
+        response = self.client.post(
+            self.reserve_url,
+            data={"reserve_message": "Message corrigé."},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        status_part = dat_views._find_section_status_part(DAT.objects.get(pk=self.dat.pk))
+        architecture_row = next(
+            row for row in status_part.value if row.get("section_slug") == self.section_slug
+        )
+        self.assertEqual(architecture_row["reserve_message"], "Message corrigé.")
+
+    def test_user_cannot_clear_reserve_they_do_not_own(self):
+        self.client.force_login(self.assignee)
+        clear_url = reverse("dat:section_reserve_clear", args=[self.dat.pk, self.section_slug])
+
+        response = self.client.post(clear_url)
+
+        self.assertEqual(response.status_code, 403)
+
 
 class SectionStatusGroupResponsibleTest(TestCase):
     def setUp(self) -> None:
@@ -2348,6 +3238,113 @@ class DrawioParserTests(SimpleTestCase):
         self.assertEqual(fluxes[0]["cible"], "Service B")
         self.assertEqual(fluxes[0]["chiffrement"], "oui")
         self.assertEqual(fluxes[0]["authentification"], "oui")
+
+    def test_multiflux_expands_overlapping_cartouches_with_port_metadata(self):
+        xml = """
+        <mxGraphModel><root>
+            <object id="source" objectType="brique" labelBrique="Client"/>
+            <object id="target" objectType="brique" idBrique="B2"/>
+            <object objectType="flux" idflux="FG02" protocole=" MuLtI " mecanismeAuth="certificat">
+                <mxCell source="source" target="target"/>
+            </object>
+            <object id="range" objectType="cartoucheMultiFlux" label=" fg01 .. FG04 "/>
+            <object id="single" objectType="cartoucheMultiFlux" label="FG02"/>
+            <object objectType="flux" idflux="1" protocole="HTTP" port="80" mecanismeAuth="Whitelist IP">
+                <mxCell parent="range" source="target" target="source"/>
+            </object>
+            <object objectType="flux" idflux="2" protocole="HTTPS" port="443"><mxCell parent="range"/></object>
+            <object objectType="flux" idflux="3" protocole="http" port="80"><mxCell parent="single"/></object>
+            <object objectType="flux" idflux="4" protocole="TCP" port="3306"><mxCell parent="single"/></object>
+            <object objectType="flux" idflux="FG01" protocole="multi"/>
+            <object objectType="flux" idflux="FG04" protocole="multi"/>
+            <object objectType="flux" idflux="FG4" protocole="multi"/>
+            <object objectType="flux" idflux="FG05" protocole="multi"/>
+            <object objectType="flux" idflux="FG02" protocole="UDP" port="53"/>
+        </root></mxGraphModel>
+        """
+        _, rows = parse_architecture_diagram(xml)
+        self.assertEqual(
+            [(row["flux_id"], row["protocole"], row["port"]) for row in rows],
+            [
+                ("FG02", "HTTP", "80"), ("FG02", "HTTPS", "443"), ("FG02", "TCP", "3306"),
+                ("FG01", "HTTP", "80"), ("FG01", "HTTPS", "443"),
+                ("FG04", "HTTP", "80"), ("FG04", "HTTPS", "443"), ("FG02", "UDP", "53"),
+            ],
+        )
+        self.assertEqual([(row["source"], row["cible"]) for row in rows[:3]], [("Client", "B2")] * 3)
+        self.assertEqual([row["chiffrement"] for row in rows[:3]], ["non", "oui", ""])
+        self.assertEqual([row["authentification"] for row in rows[:3]], ["oui", "oui", "oui"])
+        self.assertEqual(rows[3]["authentification"], "")
+
+    def test_multiflux_tag_shares_ports_across_pages_and_keeps_distinct_routes(self):
+        xml = """
+        <mxfile>
+            <diagram name="Architecture"><mxGraphModel><root>
+                <object id="src" objectType="brique" labelBrique="API"/>
+                <object id="dst" objectType="brique" labelBrique="Proxy"/>
+                <object objectType="flux" idflux="FG01" protocole=" #Proxy " source="src" target="dst"/>
+                <object objectType="flux" idflux="FG01" protocole="#proxy" source="dst" target="src"/>
+                <object objectType="flux" idflux="FG02" protocole="#proxy" source="src" target="dst"
+                    mecanismeAuth="certificat"/>
+                <object objectType="flux" idflux="#proxy" protocole="multi"/>
+                <object objectType="flux" idflux="FG03" protocole="#proxy-other"/>
+                <object objectType="flux" idflux="FG04" protocole="#empty"/>
+                <object objectType="flux" idflux="FG05" protocole="#"/>
+                <object objectType="flux" idflux="F-local" protocole="TCP" port="22"><mxCell parent="legend"/></object>
+            </root></mxGraphModel></diagram>
+            <diagram name="Légende"><mxGraphModel><root>
+                <object id="src" labelBrique="Autre page"/>
+                <object id="legend" objectType="cartoucheMultiFlux" label="#proxy"/>
+                <object objectType="flux" protocole="HTTPS" port="443" mecanismeAuth="certificat">
+                    <mxCell parent="legend"/>
+                </object>
+                <object objectType="flux" protocole="HTTP" port="80" mecanismeAuth="Whitelist IP">
+                    <mxCell parent="legend"/>
+                </object>
+                <object id="empty" objectType="cartoucheMultiFlux" label="#empty"/>
+                <object objectType="flux" protocole="HTTPS" port=" "><mxCell parent="empty"/></object>
+                <object objectType="flux" protocole="multi" port="80"><mxCell parent="empty"/></object>
+            </root></mxGraphModel></diagram>
+        </mxfile>
+        """
+        _, rows = parse_architecture_diagram(xml)
+        self.assertEqual(
+            [(row["flux_id"], row["source"], row["cible"], row["port"], row["authentification"]) for row in rows],
+            [
+                ("FG01", "API", "Proxy", "443", "oui"), ("FG01", "API", "Proxy", "80", ""),
+                ("FG01", "Proxy", "API", "443", "oui"), ("FG01", "Proxy", "API", "80", ""),
+                ("FG02", "API", "Proxy", "443", "oui"), ("FG02", "API", "Proxy", "80", ""),
+                ("F-local", "", "", "22", ""),
+            ],
+        )
+
+    def test_multiflux_range_matches_existing_ids_across_digit_widths(self):
+        xml = f"""
+        <mxGraphModel><root>
+            <object id="range" objectType="cartoucheMultiFlux" label="FG09..FG{'9' * 4500}"/>
+            <object objectType="flux" protocole="TCP" port="22"><mxCell parent="range"/></object>
+            <object id="invalid" objectType="cartoucheMultiFlux" label="FG08..ZZ40"/>
+            <object objectType="flux" protocole="TCP" port="23"><mxCell parent="invalid"/></object>
+            <object id="descending" objectType="cartoucheMultiFlux" label="FG12..FG08"/>
+            <object objectType="flux" protocole="TCP" port="24"><mxCell parent="descending"/></object>
+            <object objectType="flux" idflux="FG08" protocole="multi"/>
+            <object objectType="flux" idflux="FG09" protocole="multi"/>
+            <object objectType="flux" idflux="FG9" protocole="multi"/>
+            <object objectType="flux" idflux="FG10" protocole="multi"/>
+            <object objectType="flux" idflux="FG010" protocole="multi"/>
+        </root></mxGraphModel>
+        """
+        _, rows = parse_architecture_diagram(xml)
+        self.assertEqual([(row["flux_id"], row["port"]) for row in rows], [("FG09", "22"), ("FG10", "22")])
+
+    def test_architecture_aggregation_preserves_legacy_flow_id_deduplication(self):
+        drawio = '<mxGraphModel><root><object objectType="flux" idflux="F1" protocole="HTTPS"/></root></mxGraphModel>'
+        _, drawio_rows = parse_architecture_diagram(drawio, deduplicate=False)
+        likec4_rows = [{"flux_id": " f1 ", "source": "API", "protocole": "http", "port": "443"}]
+        _, rows = dedupe_architecture_rows([], drawio_rows + likec4_rows)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["flux_id"], rows[0]["source"], rows[0]["protocole"], rows[0]["port"]),
+                         ("F1", "API", "HTTPS", "443"))
 
     def test_dedupe_architecture_rows_merges_values(self):
         briques = [
@@ -2485,7 +3482,7 @@ class DatSectionsSyncTests(TestCase):
         self.assertFalse(dat_sections_need_sync(self.dat))
 
 
-class DatPartFieldCoverageTests(SimpleTestCase):
+class DatPartFieldCoverageTests(TestCase):
     @staticmethod
     def _part(data_type, config=None, *, required=False):
         return SimpleNamespace(
@@ -2580,6 +3577,7 @@ class DatPartFieldCoverageTests(SimpleTestCase):
         part.update_value = mock.Mock(side_effect=lambda value: setattr(part, "value", value))
         sub_section = SimpleNamespace(
             title="Architecture",
+            section=SimpleNamespace(dat_id=None),
             parts=SimpleNamespace(order_by=lambda *_args: [part]),
         )
         form = DATSubSectionForm(sub_section, data={"part_title": " after "})
@@ -2624,27 +3622,24 @@ class DatImportFormCoverageTests(SimpleTestCase):
                 self.assertFalse(form.is_valid())
                 self.assertIn(message, str(form.errors["data_file"]))
 
-    @mock.patch("dat.forms.DAT.objects.filter")
-    def test_import_rejects_duplicate_reference_and_accepts_new_reference(self, filter_dat):
-        filter_dat.return_value.exists.return_value = True
-        duplicate = DATImportForm(
-            data={"reference_override": "  DAT-EXISTS  "},
-            files={"data_file": self._upload(b"{}")},
-        )
-        self.assertFalse(duplicate.is_valid())
-        self.assertIn("reference_override", duplicate.errors)
-        filter_dat.assert_called_with(reference="DAT-EXISTS")
-
-        filter_dat.return_value.exists.return_value = False
-        unique = DATImportForm(
+    def test_import_trims_optional_override_before_resolving_the_application(self):
+        form = DATImportForm(
             data={"reference_override": " DAT-NEW "},
             files={"data_file": self._upload(b"{}")},
         )
-        self.assertTrue(unique.is_valid(), unique.errors)
-        self.assertEqual(unique.cleaned_data["reference_override"], "DAT-NEW")
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["reference_override"], "DAT-NEW")
 
 
 class DatViewHelperCoverageTests(SimpleTestCase):
+    def test_user_id_comparison_matches_uuid_and_json_string(self):
+        user_id = uuid.uuid4()
+
+        self.assertTrue(dat_views._user_ids_match(user_id, str(user_id)))
+        self.assertFalse(dat_views._user_ids_match(None, user_id))
+        self.assertFalse(dat_views._user_ids_match(user_id, ""))
+        self.assertFalse(dat_views._user_ids_match(user_id, uuid.uuid4()))
+
     def test_section_status_map_normalizes_rows_and_uses_custom_choices(self):
         status_part = DATPart(
             key="suivi_sections",
@@ -2870,7 +3865,7 @@ class DatViewHelperCoverageTests(SimpleTestCase):
             [first, second],
         )
         self.assertEqual(dat_views._normalize_diagram_ids("not-a-list"), [])
-        self.assertEqual(dat_views._normalize_likec4_path(" /models/context.c4 "), "models/context.c4")
+        self.assertEqual(dat_views._normalize_likec4_path(" /models/context.c4 "), "")
         self.assertEqual(dat_views._normalize_likec4_path("../outside.c4"), "")
         self.assertEqual(dat_views._normalize_likec4_path("model.txt"), "")
         self.assertEqual(
@@ -2912,10 +3907,14 @@ class DatViewHelperCoverageTests(SimpleTestCase):
         self.assertEqual(dat_views._likec4_rows_from_flow_matrix([]), ([], []))
 
     def test_flow_matrix_fetch_handles_configuration_responses_and_network_errors(self):
+        diagram = SimpleNamespace(
+            pk=uuid.UUID("21cf4380-3a36-4885-a4d7-fb56ebf04c7f"),
+            storage_path="diagrams/likec4/21cf4380-3a36-4885-a4d7-fb56ebf04c7f/source.c4",
+        )
         with override_settings(LIKEC4_EDITOR_URL=""):
-            self.assertIsNone(dat_views._fetch_likec4_flow_matrix("model.c4"))
+            self.assertIsNone(dat_views._fetch_likec4_flow_matrix(diagram))
         with override_settings(LIKEC4_EDITOR_URL="file:///tmp/editor"):
-            self.assertIsNone(dat_views._fetch_likec4_flow_matrix("model.c4"))
+            self.assertIsNone(dat_views._fetch_likec4_flow_matrix(diagram))
 
         response = mock.MagicMock()
         response.status = 200
@@ -2923,19 +3922,21 @@ class DatViewHelperCoverageTests(SimpleTestCase):
         with override_settings(
             LIKEC4_EDITOR_URL="https://editor.example/",
             LIKEC4_API_TOKEN="test-token",
-        ), mock.patch("dat.views.urlopen") as urlopen:
+        ), mock.patch("dat.views.refresh_revision", return_value="a" * 64), mock.patch(
+            "dat.views.urlopen"
+        ) as urlopen:
             urlopen.return_value.__enter__.return_value = response
-            self.assertEqual(dat_views._fetch_likec4_flow_matrix("models/one.c4"), {"flows": []})
+            self.assertEqual(dat_views._fetch_likec4_flow_matrix(diagram), {"flows": []})
             request = urlopen.call_args.args[0]
             self.assertEqual(urlsplit(request.full_url).path, "/flow-matrix")
-            self.assertEqual(parse_qs(urlsplit(request.full_url).query), {"file": ["models/one.c4"]})
+            self.assertEqual(parse_qs(urlsplit(request.full_url).query), {"file": [diagram.storage_path]})
             self.assertEqual(request.get_header("X-likec4-token"), "test-token")
 
             response.status = 503
-            self.assertIsNone(dat_views._fetch_likec4_flow_matrix("models/one.c4"))
+            self.assertIsNone(dat_views._fetch_likec4_flow_matrix(diagram))
             response.status = 200
             response.read.return_value = b"not-json"
-            self.assertIsNone(dat_views._fetch_likec4_flow_matrix("models/one.c4"))
+            self.assertIsNone(dat_views._fetch_likec4_flow_matrix(diagram))
 
             urlopen.side_effect = HTTPError(
                 "https://editor.example/flow-matrix",
@@ -2944,9 +3945,9 @@ class DatViewHelperCoverageTests(SimpleTestCase):
                 hdrs=None,
                 fp=BytesIO(b"error body"),
             )
-            self.assertIsNone(dat_views._fetch_likec4_flow_matrix("models/one.c4"))
+            self.assertIsNone(dat_views._fetch_likec4_flow_matrix(diagram))
             urlopen.side_effect = OSError("network unavailable")
-            self.assertIsNone(dat_views._fetch_likec4_flow_matrix("models/one.c4"))
+            self.assertIsNone(dat_views._fetch_likec4_flow_matrix(diagram))
 
     def test_drawio_repeater_detection_and_repeater_update_report_changes(self):
         sub_section = SimpleNamespace(
@@ -3149,31 +4150,20 @@ class DrawioParserEdgeCoverageTests(SimpleTestCase):
 
 
 class DatImportServiceCoverageTests(SimpleTestCase):
-    def test_import_validates_required_sections_reference_duplicate_and_title(self):
+    def test_import_validates_required_sections_application_and_title(self):
         service = DATImportService()
         with self.assertRaisesMessage(DATImportError, 'section "dat" manquante'):
             service.import_from_payload({})
-        with self.assertRaisesMessage(DATImportError, "référence du DAT est absente"):
+        with self.assertRaisesMessage(DATImportError, "application associée"):
             service.import_from_payload({"dat": {"title": "Title"}})
-
-        with mock.patch("dat.importers.DAT.objects.filter") as filter_dat:
-            filter_dat.return_value.exists.side_effect = [True, False, False]
-            with self.assertRaisesMessage(DATImportError, "existe déjà"):
-                service.import_from_payload({"dat": {"reference": "DAT-EXISTS", "title": "Title"}})
-            with self.assertRaisesMessage(DATImportError, "titre du DAT est absent"):
-                service.import_from_payload({"dat": {"reference": "DAT-NO-TITLE", "title": "  "}})
-            with self.assertRaisesMessage(DATImportError, "application associée"):
-                service.import_from_payload(
-                    {"dat": {"reference": "DAT-NO-APP", "title": "Title"}, "application": None}
-                )
-        self.assertEqual(filter_dat.call_count, 3)
+        with self.assertRaisesMessage(DATImportError, "titre du DAT est absent"):
+            service.import_from_payload({"dat": {"reference": "DAT-NO-TITLE", "title": "  "}})
 
     def test_import_creates_dat_sets_actor_and_returns_warnings_without_live_database(self):
         actor = SimpleNamespace(pk=17)
         application = Application(code="import-app", name="Imported application")
         service = DATImportService(actor=actor)
         with (
-            mock.patch("dat.importers.DAT.objects.filter") as filter_dat,
             mock.patch("dat.importers.transaction.atomic"),
             mock.patch.object(DAT, "save") as save_dat,
             mock.patch.object(service, "_resolve_application", return_value=application),
@@ -3181,7 +4171,6 @@ class DatImportServiceCoverageTests(SimpleTestCase):
             mock.patch.object(service, "_normalise_status", return_value=DATStatus.EN_COURS),
             mock.patch.object(service, "_synchronise_owner"),
         ):
-            filter_dat.return_value.exists.return_value = False
             result = service.import_from_payload(
                 {
                     "dat": {
@@ -3296,6 +4285,7 @@ class DatImportServiceCoverageTests(SimpleTestCase):
 
         part = SimpleNamespace(
             key="field",
+            config={},
             prepare_value=mock.Mock(side_effect=lambda value: value),
             update_value=mock.Mock(),
         )

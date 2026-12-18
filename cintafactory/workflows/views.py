@@ -40,6 +40,12 @@ from .notifications import (
     user_notification_queryset,
 )
 
+from cintafactory.audit_display import (
+    change_views as _notification_change_views,
+    detail_lines as _notification_detail_lines,
+    has_details as _notification_has_details,
+    raw_json as _notification_raw_json,
+)
 from cintafactory.pagination import DEFAULT_PAGE_SIZE
 
 
@@ -239,6 +245,9 @@ class WorkflowBoardView(LoginRequiredMixin, TemplateView):
         step_by_state = {step.state: step for step in steps}
 
         active_spec = self.workflow.active_version.specification if self.workflow.active_version else {}
+        if active_spec.get("schema_version") == 2:
+            from .graph_schema import SUMMARY_STATES
+            active_spec = {"steps": [{"status": code, "lane": lane} for code, _name, lane, _caps in SUMMARY_STATES]}
         state_lanes = {
             item.get("status"): item.get("lane", "in_progress")
             for item in active_spec.get("steps", [])
@@ -361,18 +370,42 @@ class WorkflowNotificationsView(LoginRequiredMixin, TemplateView):
             payload = {
                 "source": entry.source,
                 "dat_link": reverse("dat:my_detail", args=[dat.pk]) if dat else "",
-                "dat_reference": getattr(dat, "reference", "") if dat else "",
+                "dat_reference": dat.display_reference() if dat else "",
                 "dat_title": getattr(dat, "title", "") if dat else "",
                 "dat_application_name": getattr(application, "name", "") if application else "",
             }
             if entry.history is not None:
+                details = entry.history.details
+                change_views = (
+                    _notification_change_views(details)
+                    if entry.history.action in {
+                        DATHistoryAction.UPDATED,
+                        DATHistoryAction.SECTION_UPDATED,
+                    }
+                    else []
+                )
+                if entry.history.action in {
+                    DATHistoryAction.STATUS_CHANGED,
+                    DATHistoryAction.OWNER_CHANGED,
+                    DATHistoryAction.SECTION_UPDATED,
+                } or (entry.history.action == DATHistoryAction.UPDATED and change_views):
+                    detail_lines = []
+                else:
+                    detail_lines = (
+                        _notification_detail_lines(details)
+                        if _notification_has_details(details)
+                        else []
+                    )
                 payload.update(
                     {
                         "history": entry.history,
                         "title": entry.history.get_action_display(),
                         "actor_name": entry.history.actor_name(),
                         "created_at": entry.history.performed_at,
-                        "details": entry.history.details or {},
+                        "details": details or {},
+                        "detail_lines": detail_lines,
+                        "change_views": change_views,
+                        "raw_details_json": _notification_raw_json(details),
                         "action": entry.history.action,
                         "status_from": entry.history.status_change_from,
                         "status_to": entry.history.status_change_to,
@@ -380,6 +413,7 @@ class WorkflowNotificationsView(LoginRequiredMixin, TemplateView):
                     }
                 )
             elif entry.user_notification is not None:
+                details = entry.user_notification.extra_data
                 payload.update(
                     {
                         "user_notification": entry.user_notification,
@@ -387,7 +421,13 @@ class WorkflowNotificationsView(LoginRequiredMixin, TemplateView):
                         "actor_name": entry.user_notification.actor_name,
                         "created_at": entry.user_notification.created_at,
                         "message": entry.user_notification.message,
-                        "details": entry.user_notification.extra_data or {},
+                        "details": details or {},
+                        "detail_lines": (
+                            _notification_detail_lines(details)
+                            if _notification_has_details(details)
+                            else []
+                        ),
+                        "raw_details_json": _notification_raw_json(details),
                         "action": entry.user_notification.level,
                         "level": entry.user_notification.level,
                         "level_display": entry.user_notification.get_level_display(),
@@ -404,11 +444,27 @@ class WorkflowNotificationsView(LoginRequiredMixin, TemplateView):
         paginator = Paginator(range(total), self.notification_limit)
         page_obj = paginator.get_page(self.request.GET.get("page"))
         notifications = self.get_notifications(offset=page_obj.start_index() - 1)
+        history_ids = [
+            item["history"].pk
+            for item in notifications
+            if item["source"] == "history"
+        ]
+        user_notification_ids = [
+            item["user_notification"].pk
+            for item in notifications
+            if item["source"] == "user"
+        ]
+        # Loading this page marks its displayed entries as seen.
+        mark_notifications_as_seen(self.request, history_ids)
+        mark_user_notifications_as_viewed(self.request.user, user_notification_ids)
+        for item in notifications:
+            item["is_unread"] = False
+        unread_count = get_unread_notification_count(self.request)
         context.update(
             {
                 "notifications": notifications,
                 "history_actions": DATHistoryAction,
-                "notifications_unread_count": get_unread_notification_count(self.request),
+                "notifications_unread_count": unread_count,
                 "paginator": paginator,
                 "page_obj": page_obj,
                 "is_paginated": paginator.num_pages > 1,
@@ -451,6 +507,21 @@ class MyTasksBoardView(WorkflowBoardView):
 
         dat_items = self.get_dat_items()
         for dat in dat_items:
+            from .graph_engine import graph_context, is_graph
+            from .services import ensure_workflow_instance
+            instance = ensure_workflow_instance(dat, workflow_code=self.workflow_code)
+            if is_graph(instance):
+                graph = graph_context(dat, self.request.user)
+                if graph is None or instance.current_state in {"valider", "refuse"}:
+                    continue
+                role = dat.participants.filter(user=self.request.user).values_list("role__slug", flat=True).first()
+                relevant = [node for node in graph["nodes"] if role in node["roles"]]
+                if graph["has_actions"]:
+                    columns["in_progress"].append(dat)
+                elif relevant:
+                    key = "blocked" if any(node["attempt"].status != "completed" for node in relevant) else "validation"
+                    columns[key].append(dat)
+                continue
             if not workflow_actor_has_any_state_permission(
                 dat,
                 self.request.user,

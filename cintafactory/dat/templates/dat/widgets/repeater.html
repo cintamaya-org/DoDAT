@@ -11,10 +11,15 @@
      {% if widget.attrs.data_drawio_create_url %}data-drawio-create-url="{{ widget.attrs.data_drawio_create_url }}"{% endif %}
      {% if widget.attrs.data_drawio_section_slug %}data-drawio-section-slug="{{ widget.attrs.data_drawio_section_slug }}"{% endif %}
      {% if widget.attrs.data_drawio_sub_section_slug %}data-drawio-sub-section-slug="{{ widget.attrs.data_drawio_sub_section_slug }}"{% endif %}
+     {% if widget.attrs.data_dat_id %}data-dat-id="{{ widget.attrs.data_dat_id }}"{% endif %}
+     {% if widget.attrs.data_diagram_section_id %}data-diagram-section-id="{{ widget.attrs.data_diagram_section_id }}"{% endif %}
+     {% if widget.attrs.data_likec4_create_url %}data-likec4-create-url="{{ widget.attrs.data_likec4_create_url }}"{% endif %}
      {% if widget.attrs.data_drawio_edit_template %}data-drawio-edit-template="{{ widget.attrs.data_drawio_edit_template }}"{% endif %}
      {% if widget.attrs.data_drawio_detail_template %}data-drawio-detail-template="{{ widget.attrs.data_drawio_detail_template }}"{% endif %}
      {% if widget.attrs.data_drawio_import_template %}data-drawio-import-template="{{ widget.attrs.data_drawio_import_template }}"{% endif %}
      {% if widget.attrs.data_drawio_export_template %}data-drawio-export-template="{{ widget.attrs.data_drawio_export_template }}"{% endif %}
+     data-archforge-enabled="{{ widget.attrs.data_archforge_enabled|yesno:'1,0' }}"
+     {% if widget.attrs.data_archforge_embed_url %}data-archforge-embed-url="{{ widget.attrs.data_archforge_embed_url }}"{% endif %}
      {% if widget.attrs.data_likec4_export_template %}data-likec4-export-template="{{ widget.attrs.data_likec4_export_template }}"{% endif %}
      {% if widget.attrs.data_likec4_views_template %}data-likec4-views-template="{{ widget.attrs.data_likec4_views_template }}"{% endif %}
      {% if widget.attrs.data_likec4_import_url %}data-likec4-import-url="{{ widget.attrs.data_likec4_import_url }}"{% endif %}
@@ -41,4 +46,4 @@
     {% include "dat/components/_loading_spinner.html" %}
   </template>
 </div>
-<script src="{% static 'js/dat_repeater.js' %}"></script>
+<script src="{% static 'js/dat_repeater.js' %}?v=archforge-diag-2026-12-09.1"></script>

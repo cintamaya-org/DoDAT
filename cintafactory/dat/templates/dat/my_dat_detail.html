@@ -1,6 +1,12 @@
 {% extends current_module.base_template %}
 {% load material_frontend dat_extras static %}
 
+{% block title %}DAT {{ dat.display_reference }}{% endblock %}
+{% block page_eyebrow %}Dossier d'Architecture Technique{% endblock %}
+{% block page_title %}DAT — {{ dat.title|default:dat.display_reference }}{% endblock %}
+{% block page_title_meta %}{% include "dat/partials/dat_topbar_meta.html" with dat=dat only %}{% endblock %}
+{% block module_container_class %}dat-detail-container{% endblock %}
+
 {% block extrahead %}
 {{ block.super }}
 <link
@@ -9,75 +15,98 @@
 />
 <script src="{% static 'js/tooltip_utils.js' %}" defer></script>
 <script src="{% static 'js/dat_workflow_diagram.js' %}" defer></script>
+<script src="{% static 'js/dat_detail_toggle.js' %}" defer></script>
+{% if doai_enabled %}
+  <link rel="stylesheet" href="{% static 'css/doai-integration.css' %}">
+  <script src="{% static 'js/doai-launcher.js' %}" defer></script>
+  {% if not dat.secure_export_requires_dual_admin_approval %}
+    <link rel="stylesheet" href="{% url 'doai:extension_asset' 'proposals.css' %}">
+    <script src="{% url 'doai:extension_asset' 'proposals.js' %}" defer></script>
+  {% endif %}
+{% endif %}
+{% if selected_section_slug == "validation" %}{% include 'workflows/partials/review_assets.html' %}{% endif %}
 {% endblock %}
 
 {% block content %}
+{% if doai_enabled %}{% include "doai/launcher.html" with dat=dat only %}{% endif %}
 {% include "dat/components/drawio_viewer_loader.html" %}
 
-<div class="card cinta-card cinta-card--transparent">
+<div class="card cinta-card cinta-card--transparent dat-detail-shell">
   <div class="card-content">
     {% if section_nav %}
     <div class="card dat-section-sticky-cinta-card">
       <div class="card-content">
       <div class="dat-section-header">
-        <div class="dat-section-nav u-flex u-flex-wrap u-gap-0-5 u-items-center">
+        <div class="dat-section-nav u-flex u-flex-wrap u-gap-0-5 u-items-center" role="navigation" aria-label="Sections du DAT">
           {% for entry in section_nav %}
-            {% with status_info=section_status_map|get_item:entry.slug %}
+            <div class="dat-section-nav-item">
+              <a
+                href="?section={{ entry.slug }}"
+                class="dat-section-link {% if selected_section_slug == entry.slug %}active-section{% endif %}"
+                {% if selected_section_slug == entry.slug %}aria-current="page"{% endif %}
+              >
+                {{ entry.title|lower|capfirst }}
+              </a>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+      {% if sub_section_nav %}
+        <div class="dat-subsection-nav" data-dat-subsection-nav data-user-id="{{ sub_section_nav_user_id }}">
+          <div
+            id="dat-subsection-nav-links"
+            class="dat-section-nav dat-subsection-nav__links"
+            role="navigation"
+            aria-label="Sous-sections du DAT"
+          >
+            {% for entry in sub_section_nav %}
               <div class="dat-section-nav-item">
                 <a
-                  href="?section={{ entry.slug }}"
-                  class="dat-section-link dat-section-link--with-status {% if selected_section_slug == entry.slug %}active-section{% else %}{% endif %}"
-                  title="{% if status_info.has_status %}Statut : {{ status_info.label|default:'—' }}{% else %}Pas de statut{% endif %}"
-                >
-                  <!--{% if status_info.has_status %}
-                    {% section_status_icon status_info.value as section_status_icon %}
-                    <span
-                      class="{{ section_status_icon.variant }} dat-section-status-icon"
-                      aria-hidden="true"
-                      style="color: {{ section_status_icon.color|default:'#546e7a' }};"
-                    >
-                      {{ section_status_icon.name|default:'radio_button_unchecked' }}
-                    </span>
-                  {% endif %}-->
-                  {{ entry.title }}
-                  {% if status_info.has_status %}
-                    <span class="chip dat-section-status-pill{% if status_info.value == 'bloque' %} dat-section-status-pill--blocked{% elif status_info.value == 'valide' %} dat-section-status-pill--validated{% elif status_info.value == 'reserve' %} dat-section-status-pill--reserve{% elif status_info.value == 'en_cours' %} dat-section-status-pill--in-progress{% endif %}">{{ status_info.label|default:"—" }}</span>
-                  {% endif %}
-                </a>
+                  href="#sub-section-{{ entry.slug }}"
+                  class="dat-section-link dat-subsection-nav__link{% if forloop.first %} active-section{% endif %}"
+                  data-subsection-target="{{ entry.slug }}"
+                  {% if forloop.first %}aria-current="location"{% endif %}
+                >{{ entry.title }}</a>
               </div>
-              {% if entry.title == "BESOIN(S)" or entry.title == "EXPLOITATION" %}
-                <span class="dat-section-nav-divider" aria-hidden="true"></span>
-              {% endif %}
-            {% endwith %}
-          {% endfor %}
-          <span
-            class="dat-section-status-pill chip dat-section-link"
-            data-dat-created-at="{{ dat.created_at|date:'c' }}"
-            title="Créé le {{ dat.created_at|date:'d/m/Y' }} à {{ dat.created_at|time:'H\\hi' }}"
+            {% endfor %}
+          </div>
+          <button
+            type="button"
+            class="dat-subsection-nav__toggle"
+            data-dat-subsection-nav-toggle
+            aria-controls="dat-subsection-nav-links"
+            aria-expanded="true"
+            aria-label="Masquer les sous-sections"
+            title="Masquer les sous-sections"
           >
-            <span>Créé il y a</span>
-            <span class="dat-section-age-value" data-dat-created-value>—</span>
-          </span>
+            <i class="material-icons" aria-hidden="true">keyboard_arrow_up</i>
+          </button>
         </div>
-
-      </div>
+      {% endif %}
       </div>
     </div>
     {% endif %}
 
     <div class="dat-section-body">
+      {% if doai_enabled and not dat.secure_export_requires_dual_admin_approval %}
+        <div data-doai-proposals-url="{% url 'doai:proposals' %}?dat={{ dat.pk }}" hidden></div>
+      {% endif %}
       {% if selected_section_slug == "informations-generales" %}
         {% include "dat/partials/dat_overview.html" %}
       {% endif %}
-      <div{% if selected_section_slug == "informations-generales" %} class="u-mt-1-5"{% endif %}>
-        {% for container in selected_sections %}
-          {% include "dat/partials/dat_section_card.html" with container=container dat=dat wrap=False %}
-        {% empty %}
-          {% if selected_section_slug != "informations-generales" %}
-            <p class="u-m-0">Aucune donnée n'est disponible pour cette section.</p>
-          {% endif %}
-        {% endfor %}
-      </div>
+      {% if selected_section_slug == "validation" %}
+        {% include "dat/partials/dat_validation_workspace.html" %}
+      {% else %}
+        <div{% if selected_section_slug == "informations-generales" %} class="u-mt-1-5"{% endif %}>
+          {% for container in selected_sections %}
+            {% include "dat/partials/dat_section_card.html" with container=container dat=dat wrap=False subsection_cards=True %}
+          {% empty %}
+            {% if selected_section_slug != "informations-generales" %}
+              <p class="u-m-0">Aucune donnée n'est disponible pour cette section.</p>
+            {% endif %}
+          {% endfor %}
+        </div>
+      {% endif %}
     </div>
   </div>
 </div>
@@ -91,87 +120,7 @@
         Historique du dossier
       </span>
       {% if history_entries %}
-        <div class="responsive-table dat-history-table">
-          <table class="highlight">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Action</th>
-                <th>Utilisateur</th>
-                <th>Détails</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for entry in history_entries %}
-                <tr>
-                  <td>{{ entry.performed_at|date:"d/m/Y" }} à {{ entry.performed_at|time:"H\\hi" }}</td>
-                  <td>{{ entry.get_action_display }}</td>
-                  <td>{{ entry.actor_name }}</td>
-                  <td>
-                    {% if entry.action == history_actions.STATUS_CHANGED %}
-                      Passage de <strong>{{ entry.details.from|default:"-" }}</strong> à <strong>{{ entry.details.to|default:"-" }}</strong>.
-                    {% elif entry.action == history_actions.OWNER_CHANGED %}
-                      Responsable : <strong>{{ entry.details.from_username|default:"-" }}</strong> -> <strong>{{ entry.details.to_username|default:"-" }}</strong>.
-                    {% elif entry.action == history_actions.UPDATED %}
-                      {% if entry.details.changes %}
-                        <ul>
-                          {% for field, data in entry.details.changes.items %}
-                            <li>
-                              <strong>{{ field|capfirst }}</strong> :
-                              <span>{{ data.from|default:"-" }}</span> -> <span>{{ data.to|default:"-" }}</span>
-                            </li>
-                          {% endfor %}
-                        </ul>
-                      {% else %}
-                        —
-                      {% endif %}
-                    {% elif entry.action == history_actions.RESPONSIBLE_VALIDATION %}
-                      {% with details=entry.details %}
-                        {% if details.section %}
-                          Section <strong>{{ details.section.title|default:details.section.slug }}</strong>
-                          {% if details.section.slug %}
-                            (<code>{{ details.section.slug }}</code>)
-                          {% endif %}
-                          :
-                        {% endif %}
-                        {% if details.from or details.to %}
-                          <strong>{{ details.from|default:"-" }}</strong> -> <strong>{{ details.to|default:"-" }}</strong>.
-                        {% else %}
-                          Validation référent mise à jour.
-                        {% endif %}
-                      {% endwith %}
-                    {% elif entry.action == history_actions.SECTION_UPDATED %}
-                      {% with details=entry.details %}
-                        {% if details.section %}
-                          Section <strong>{{ details.section.title|default:details.section.slug }}</strong>
-                          {% if details.section.slug %}
-                            (<code>{{ details.section.slug }}</code>)
-                          {% endif %}
-                          :
-                        {% endif %}
-                        {% if details.changes %}
-                          <ul>
-                            {% for key, change in details.changes.items %}
-                              <li>
-                                {% if change.part %}<strong>{{ change.part }}</strong> · {% endif %}
-                                <span>{{ change.label|default:key }}</span> :
-                                <span>{{ change.from|default:"-" }}</span> -> <span>{{ change.to|default:"-" }}</span>
-                              </li>
-                            {% endfor %}
-                          </ul>
-                        {% else %}
-                          —
-                        {% endif %}
-                      {% endwith %}
-                    {% else %}
-                      —
-                    {% endif %}
-                  </td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
+        {% include "dat/partials/dat_history_table.html" with table_class="dat-history-table" history_entries=history_entries history_actions=history_actions only %}
       {% else %}
         <p class="u-m-0">Aucun événement n'a encore été enregistré.</p>
       {% endif %}
@@ -236,7 +185,7 @@
                       {% if item.kind == "validation" %}
                         {% if entry.action == history_actions.RESPONSIBLE_VALIDATION %}
                           <div class="dat-section-history-entry">
-                            <span class="chip green lighten-4">Validation référent</span>
+                            <span class="cinta-status-badge cinta-status-badge--validated">Validation référent</span>
                           </div>
                           {% with details=entry.details %}
                             {% if details.section %}
@@ -254,7 +203,7 @@
                           {% endwith %}
                         {% else %}
                           <div class="dat-section-history-entry">
-                            <span class="chip green lighten-4">Validation</span>
+                          <span class="cinta-status-badge cinta-status-badge--validated">Validation</span>
                           </div>
                           {% if entry.details.from or entry.details.to %}
                             Passage de <strong>{{ entry.details.from|default:"-" }}</strong> à <strong>{{ entry.details.to|default:"-" }}</strong>.
@@ -265,9 +214,9 @@
                       {% else %}
                         <div class="dat-section-history-entry">
                           {% if entry.action == "cleared" %}
-                            <span class="chip blue lighten-4">Réserve levée</span>
+                            <span class="cinta-status-badge cinta-status-badge--validated">Réserve levée</span>
                           {% else %}
-                            <span class="chip grey lighten-3">Mise en réserve</span>
+                            <span class="cinta-status-badge cinta-status-badge--reserve">Mise en réserve</span>
                           {% endif %}
                         </div>
                         {% if entry.section_title or entry.section_slug %}
@@ -375,11 +324,8 @@
   </div>
 </div>
 
-<div id="wf-tooltip" class="wf-tooltip" hidden>
-  <div class="wf-tooltip__spinner">
-    {% include "components/_loading_spinner.html" %}
-  </div>
-  <span class="wf-tooltip__text" hidden></span>
-</div>
+{% include "components/_workflow_tooltip.html" %}
+<script src="{% static 'js/dat_table_pagination.js' %}"></script>
+<script src="{% static 'js/dat_sub_section_toggle.js' %}"></script>
 <script src="{% static 'js/dat_my_dat_detail.js' %}"></script>
 {% endblock %}

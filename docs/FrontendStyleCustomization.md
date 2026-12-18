@@ -18,10 +18,13 @@ Le frontend utilise les fichiers statiques de Django, sans étape de compilation
 | Fichier ou répertoire | Rôle |
 | --- | --- |
 | `cintafactory/static/css/global.css` | Variables CSS, mise en page et composants partagés par l'application. |
+| `cintafactory/static/css/design-system.css` | Tokens visuels et styles partagés actuels de DoDat. |
 | `cintafactory/static/css/login.css` | Styles propres aux pages de connexion et de déconnexion. Chargé après `global.css`. |
+| `DODAT_THEME_DIR/theme.css` | Surcharge facultative du thème d'une installation, chargée après les styles d'application. |
+| `DODAT_THEME_DIR/assets/` | Polices et images propres au thème. |
 | `cintafactory/static/css/dat_workflow_card.css` | Styles de la carte de workflow affichée dans une section DAT. |
 | `cintafactory/static/imgs/` | Logos, favicon, icônes OAuth et images utilisées par les templates. |
-| `cintafactory/templates/material/frontend/base.html` | Template principal : charge Material CSS, `global.css`, le favicon et les logos communs. |
+| `cintafactory/templates/material/frontend/base.html` | Template principal : charge Material, `global.css`, `design-system.css`, puis le thème de l'installation. |
 | `cintafactory/templates/registration/` | Templates de connexion et de déconnexion. |
 
 ## Modifier les couleurs, la police et les dimensions globales
@@ -113,11 +116,15 @@ Remplacer un fichier en conservant son nom change toutes ses utilisations. Pour 
 
 Le contenu de `logo.ico` doit être une véritable image ICO. Renommer simplement un fichier PNG en `.ico` crée un décalage entre le type MIME déclaré et son contenu, que les navigateurs appliquant `X-Content-Type-Options: nosniff` peuvent refuser.
 
-## Thèmes runtime
+## Thème d'une installation
 
-Au démarrage, `cintafactory/cintafactory/theming.py` crée `cintafactory/conf/theming/active.json` et `cintafactory/conf/theming/base/tokens.json`. Dans l'état actuel, ces fichiers sont initialisés mais leurs valeurs ne sont pas injectées dans les templates ou dans les variables CSS. Les modifier ne change donc pas l'interface.
+DoDat accepte un bundle de thème versionné via `DODAT_THEME_DIR`. Le thème est fixe par déploiement. Sans cette variable, DoDat garde son thème intégré.
 
-Utiliser `static/css/global.css` et les templates comme source de personnalisation tant qu'un chargeur de thème n'a pas été ajouté.
+Le bundle contient `manifest.json` et `tokens.json`, ainsi que `theme.css` et `assets/` si nécessaires. Le contrat, les tokens pris en charge et un exemple de construction d'image sont décrits dans [Intégrer un thème d'entreprise](./ThemeIntegration.md).
+
+DoDat vérifie le bundle avec `python manage.py check_theme` au démarrage. `collectstatic` copie ensuite ses styles et ressources dans les fichiers statiques de l'installation. Le endpoint `/theme/tokens.css` expose les variables générées à partir des tokens. Les pages DoDat, les pages Django des diagrammes et l'interface LikeC4 utilisent ces mêmes styles; draw.io reste indépendant.
+
+Les anciens fichiers `cintafactory/conf/theming/active.json` et `cintafactory/conf/theming/base/tokens.json`, s'ils existent déjà, restent en place mais ne sélectionnent pas le bundle d'entreprise.
 
 ## Voir et déployer les changements
 

@@ -58,6 +58,8 @@ COLLECT_STATIC="${COLLECT_STATIC:-$DEFAULT_COLLECT_STATIC}"
 
 if [ "$RUN_MANAGEMENT_COMMANDS" = "1" ]; then
   "${COMPOSE_BIN[@]}" "${COMPOSE_FILES[@]}" exec -T web python3 manage.py migrate --noinput
+  "${COMPOSE_BIN[@]}" "${COMPOSE_FILES[@]}" exec -T web python3 manage.py sync_workflows --check
+  "${COMPOSE_BIN[@]}" "${COMPOSE_FILES[@]}" exec -T web python3 manage.py sync_workflows
   if [ "$COLLECT_STATIC" = "1" ]; then
     "${COMPOSE_BIN[@]}" "${COMPOSE_FILES[@]}" exec -T web python3 manage.py collectstatic --noinput
   fi
