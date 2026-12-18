@@ -52,6 +52,27 @@ def sync_selected_workflow(path=None, *, preview=False):
     return result
 
 
+@transaction.atomic
+def upgrade_legacy_workflows(path=None, *, preview=False):
+    """Upgrade deployments to approval graphs while preserving existing graph publications."""
+    from .graph_config import load_graph, publish_graph
+    from .models import Workflow
+    from .services import upgrade_legacy_dat_instances
+
+    workflow = Workflow.objects.select_for_update().filter(code="dat-validation").first()
+    if (
+        workflow is None or not workflow.is_active or not workflow.active_version_id
+        or workflow.active_version.specification.get("schema_version") != 2
+    ):
+        version = publish_graph(load_graph(path))
+        workflow = Workflow.objects.select_for_update().get(pk=version.workflow_id)
+
+    result = upgrade_legacy_dat_instances(workflow, preview=preview)
+    if preview:
+        transaction.set_rollback(True)
+    return result
+
+
 def sync_workflow_definitions(definitions: Sequence[WorkflowDefinition] | None = None) -> None:
     """Synchronise declarative workflow definitions with the database."""
 
