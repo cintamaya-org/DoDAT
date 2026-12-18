@@ -222,6 +222,23 @@ Réglages Django `DAT_ATTACHMENT_MAX_SIZE_BYTES`, `ATTACHMENT_QUARANTINE_ENABLED
 
 `DRAWIO_EXPORT_URL` est construit en code vers `http://drawio-export:8000/export`; aucune variable directe homonyme n'est lue dans `settings.py`.
 
+## Modules facultatifs : ArchForge et DoAI
+
+ArchForge et DoAI sont des applications séparées, que les fichiers Compose de DoDat n'installent pas. Chaque module reste désactivé et invisible tant que son URL **et** son secret ne sont pas tous deux renseignés.
+
+| Variable | Défaut | Sens |
+| --- | --- | --- |
+| `ARCHFORGE_INTERNAL_URL` | Vide | URL interne d'ArchForge. |
+| `ARCHFORGE_CONNECTOR_SECRET` | Vide | Secret partagé avec ArchForge. |
+| `ARCHFORGE_CONNECTOR_TIMEOUT` | `30` secondes | Délai maximal des appels. |
+| `DOAI_INTERNAL_URL` | Vide | URL interne de DoAI, sans chemin. |
+| `DOAI_CONNECTOR_SECRET` | Vide | Secret partagé avec DoAI. |
+| `DOAI_CONTEXT_MAX_BYTES` | `96000` | Taille maximale du contexte DAT transmis, bornée entre 1024 et 256000. |
+
+`docker-compose.yml` relie `web` à un réseau interne par module : `dodat-archforge` (`ARCHFORGE_NETWORK_NAME`) et `dodat-doai` (`DOAI_NETWORK_NAME`). Le service du module doit rejoindre ce réseau. Démarrer le module avant de renseigner ses variables.
+
+Sur la démo, les valeurs se placent dans `/opt/cintafactory/demo-secrets.env` sur le VPS, jamais dans Git. Le journal de déploiement indique si chaque module est activé.
+
 ## LikeC4
 
 ### Django

@@ -6,6 +6,12 @@
 #                                   (DEMO_DOMAIN, DEMO_ADMIN_*, DEMO_VERSION)
 #   - ${BASE_DIR}/demo-secrets.env  généré au premier déploiement puis conservé
 #                                   (clé Django, mot de passe Postgres, tokens LikeC4, clés SeaweedFS)
+#
+# Modules facultatifs : ArchForge et DoAI sont des applications séparées, non installées par ce script.
+# Une fois le service démarré et rattaché à son réseau Docker (dodat-archforge / dodat-doai),
+# ajouter à la main dans demo-secrets.env, puis redéployer :
+#   ARCHFORGE_INTERNAL_URL=...  ARCHFORGE_CONNECTOR_SECRET=...
+#   DOAI_INTERNAL_URL=...       DOAI_CONNECTOR_SECRET=...
 set -euo pipefail
 
 BASE_DIR="${BASE_DIR:-/opt/cintafactory}"
@@ -62,6 +68,19 @@ export HOST_PORT=8000
 export POSTGRES_DB="cintafactory"
 export POSTGRES_USER="cintafactory"
 export SEAWEEDFS_ALLOWED_ORIGINS="https://${DEMO_DOMAIN}"
+
+# Rend visible dans les logs de la CI un module éteint faute de configuration.
+module_status() {
+  if [ -n "$2" ] && [ -n "$3" ]; then
+    echo "Module $1 : activé"
+  elif [ -n "$2$3" ]; then
+    echo "::warning::Module $1 désactivé : il faut à la fois l'URL et le secret dans ${SECRETS_FILE}."
+  else
+    echo "Module $1 : désactivé (non configuré dans ${SECRETS_FILE})"
+  fi
+}
+module_status ArchForge "${ARCHFORGE_INTERNAL_URL:-}" "${ARCHFORGE_CONNECTOR_SECRET:-}"
+module_status DoAI "${DOAI_INTERNAL_URL:-}" "${DOAI_CONNECTOR_SECRET:-}"
 
 docker network inspect swag-network >/dev/null 2>&1 || docker network create swag-network
 
