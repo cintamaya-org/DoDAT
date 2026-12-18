@@ -127,6 +127,15 @@ Run all tests:
 docker compose -f docker-compose.dev.yml exec -T web python manage.py test --keepdb --noinput
 ```
 
+Reset DAT validation state (CLI debug command)
+
+```bash
+docker compose -f docker-compose.dev.yml exec -T web python manage.py reset_dat_statuses
+docker compose -f docker-compose.dev.yml exec -T web python manage.py reset_dat_statuses --apply
+```
+
+The first command previews the reset. `--apply` restarts every DAT, including closed and archived DATs, on the active approval graph. Section validation statuses return to `en_cours` and active reserves are recorded as cleared. DAT content, assignments, attachments, diagrams, comments, and approval history are preserved.
+
 URLs:
 - App: `http://localhost:8101`
 - Traefik dashboard: `http://localhost:8101/traefik/dashboard/`

@@ -412,21 +412,26 @@ def pin_closed_dats(workflow):
         WorkflowInstance.objects.bulk_create([_initial_instance(dat, workflow) for dat in batch])
 
 
-def restart_dat(workflow, dat, instance=None, *, actor=None):
+def restart_dat(workflow, dat, instance=None, *, actor=None, defer_reconciliation=False):
     """Start fresh approvals under the publication and instance locks."""
-    from .graph_engine import _reconcile, actor_name
+    from .graph_engine import _new_attempt, _reconcile, actor_name
+    from .graph_schema import topological_nodes
 
+    creating = instance is None
     if instance is None:
         previous_state, previous_version = dat.status, None
         instance = _initial_instance(dat, workflow)
-        instance.save(force_insert=True)
     else:
         previous_state = instance.current_state
         previous_version = instance.definition_version.version
         instance.node_attempts.filter(is_current=True).update(is_current=False, status="superseded")
-        instance.definition_version = workflow.active_version
-        instance.current_state = "nouvelle_demande"
-        instance.data = {}
+    # Even an unpinned terminal DAT must start without archive state on an explicit restart.
+    instance.definition_version = workflow.active_version
+    instance.current_state = "nouvelle_demande"
+    instance.data = {}
+    if creating:
+        instance.save(force_insert=True)
+    else:
         instance.save(update_fields=["definition_version", "current_state", "data", "updated_at"])
     WorkflowTransitionEvent.objects.create(
         instance=instance, event="workflow-restarted", from_state=previous_state,
@@ -436,7 +441,14 @@ def restart_dat(workflow, dat, instance=None, *, actor=None):
             "legacy_approvals_carried": False,
         },
     )
-    _reconcile(instance, dat, actor=actor)
+    if defer_reconciliation:
+        # Debug resets only need fresh attempts. Normal reconciliation will resolve
+        # content readiness and prepare evidence when the DAT is accessed again.
+        for node in topological_nodes(instance.definition_version.specification):
+            _new_attempt(instance, node["id"])
+        get_workflow_adapter(dat).project_state(dat, instance.current_state, actor=actor)
+    else:
+        _reconcile(instance, dat, actor=actor)
 
 
 def _restart_graph_instances(workflow, *, object_ids=None, actor=None, preview=False):
