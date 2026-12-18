@@ -17,6 +17,9 @@ GUNICORN_CONF="${APP_DIR}/gunicorn.conf.py"
 # Assure un import Django correct (cintafactory.*) via CWD
 cd "$APP_DIR"
 
+# Validate optional deployment theme before starting services or collecting assets.
+python "$MANAGE_PY" check_theme
+
 # Wait for an authenticated PostgreSQL connection without logging credentials.
 python "$MANAGE_PY" wait_for_database --timeout "${DATABASE_WAIT_TIMEOUT:-120}"
 

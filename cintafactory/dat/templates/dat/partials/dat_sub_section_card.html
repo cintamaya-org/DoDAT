@@ -1,6 +1,6 @@
 {% load dat_extras %}
 {% with drawio_table_id="drawio-table-"|add:container_section.metadata.slug|add:"-"|add:part.section_part.slug %}
-<div class="section dat-sub-section{% if subsection_card %} card cinta-card dat-sub-section--card{% endif %}" data-sub-section-slug="{{ part.section_part.slug }}" id="sub-section-{{ part.section_part.slug }}">
+<div class="section dat-sub-section{% if subsection_card %} card cinta-card dat-sub-section--card{% endif %}" data-sub-section-slug="{{ part.section_part.slug }}" data-doai-subsection="{{ part.section_part.pk }}" id="sub-section-{{ part.section_part.slug }}">
   {% if subsection_card %}<div class="card-content">{% endif %}
   <div class="dat-sub-section__header">
     <div class="dat-sub-section__header-body">

@@ -1,6 +1,6 @@
 {% load material_frontend dat_extras static %}
 {% with part_icon=section.metadata.slug|section_part_icon:sub_section.slug %}
-<div class="dat-sub-section-form card-content">
+<div class="dat-sub-section-form card-content{% if is_proposal %} doai-proposal-editor{% endif %}">
   <div class="dat-sub-section-edit-header">
     <div class="dat-sub-section-edit-header__body">
       <h6 class="dat-sub-section-edit-title">
@@ -16,6 +16,7 @@
   </div>
   <form method="post" action="{{ form_action }}" novalidate class="dat-sub-section-edit-form" data-sub-section-form="{{ sub_section.slug }}">
     {% csrf_token %}
+    {% if is_proposal %}<input type="hidden" name="proposal_revision" value="{{ proposal_revision }}">{% endif %}
     {% if form.non_field_errors %}
       <div class="card-panel red lighten-4 dat-sub-section-error">
         {% for error in form.non_field_errors %}
@@ -74,14 +75,14 @@
               <span class="{{ part_icon.variant }} dat-section-part-icon dat-sub-section-edit-actions__icon" aria-hidden="true">{{ part_icon.name }}</span>
             {% endif %}
             <div class="dat-sub-section-edit-actions__info-text">
-              <span class="dat-sub-section-edit-actions__info-label">Mode édition</span>
+              <span class="dat-sub-section-edit-actions__info-label">{% if is_proposal %}Proposition DoAI · En attente{% else %}Mode édition{% endif %}</span>
               <span class="dat-sub-section-edit-actions__info-title">{{ sub_section.title }}</span>
             </div>
           </div>
           <div class="dat-sub-section-edit-actions__buttons">
             <button type="submit" class="btn waves-effect waves-light cinta-btn-primary dat-sub-section-edit-actions__primary">
               <i class="material-icons left" aria-hidden="true">save</i>
-              Enregistrer
+              {% if is_proposal %}Enregistrer le brouillon{% else %}Enregistrer{% endif %}
             </button>
             <button type="button" class="btn-flat waves-effect dat-sub-section-cancel-btn dat-sub-section-edit-actions__cancel">
               Annuler

@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readFile } = require('node:fs/promises');
 const { Readable } = require('node:stream');
 const { createHandler } = require('../server');
 const { RequestError, revisionOf } = require('../worker/scope');
@@ -13,6 +14,14 @@ const request = (operation = 'read', url = '/c4', body) => Object.assign(Readabl
   method: body ? 'POST' : 'GET', url: `${url}?file=${encodeURIComponent(path)}`,
   headers: { 'x-likec4-token': 'test-token', 'x-likec4-operation': operation, 'x-likec4-diagram-id': diagramId,
     'x-likec4-storage-path': path, 'x-likec4-revision': revision, 'x-likec4-can-write': '1' },
+});
+
+test('editor chrome consumes the shared DoDat theme tokens and stylesheet', async () => {
+  const editor = await readFile(require('node:path').join(__dirname, '../ui/index.html'), 'utf8');
+  assert.match(editor, /href="\/theme\/tokens\.css"/);
+  assert.match(editor, /href="\/static\/dodat-theme\/theme\.css"/);
+  assert.match(editor, /--bg:\s*var\(--dodat-color-canvas/);
+  assert.match(editor, /--accent:\s*var\(--dodat-color-brand-600/);
 });
 
 test('editor saves only the revision-validated source before rendering the same scope', async () => {

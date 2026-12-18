@@ -7,14 +7,14 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='18' fill='%231e1e1e'/%3E%3Cpath d='M24 30h72v12H24zM36 54h48v12H36zM48 78h24v12H48z' fill='%23b3f180'/%3E%3C/svg%3E" />
   <style>
     :root {
-      --bg: #111318;
-      --panel: #1e1e1e;
-      --border: #2c2c2c;
-      --accent: #3ba55d;
-      --text: #e5e5e5;
-      --muted: #9da6b5;
+      --bg: var(--dodat-color-canvas, #111318);
+      --panel: var(--dodat-color-surface, #1e1e1e);
+      --border: var(--dodat-color-border, #2c2c2c);
+      --accent: var(--dodat-color-brand-600, #3ba55d);
+      --text: var(--dodat-color-text, #e5e5e5);
+      --muted: var(--dodat-color-text-muted, #9da6b5);
       --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-      --font: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+      --font: var(--dodat-font-mono, "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace);
     }
     * { box-sizing: border-box; }
     body {
@@ -23,7 +23,7 @@
                   radial-gradient(circle at 80% 0%, rgba(70, 172, 255, 0.05), transparent 32%),
                   var(--bg);
       color: var(--text);
-      font-family: "Inter", "Segoe UI", sans-serif;
+      font-family: var(--dodat-font-family, "Inter", "Segoe UI", sans-serif);
       min-height: 100vh;
       display: flex;
       flex-direction: column;
@@ -157,6 +157,8 @@
       .layout { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
     }
   </style>
+  <link rel="stylesheet" href="/theme/tokens.css" />
+  <link rel="stylesheet" href="/static/dodat-theme/theme.css" />
   </head>
 <body>
   <header>

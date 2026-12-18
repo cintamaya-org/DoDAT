@@ -1,0 +1,12 @@
+{% extends "material/frontend/base_module.html" %}
+{% load static %}
+
+{% block title %}DoAI{% endblock %}
+{% block page_title %}DoAI{% endblock %}
+{% block extrahead %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'css/doai-integration.css' %}">
+{% endblock %}
+{% block content %}
+  <iframe class="doai-page-frame" src="{% url 'doai:embed' %}" title="DoAI"></iframe>
+{% endblock %}

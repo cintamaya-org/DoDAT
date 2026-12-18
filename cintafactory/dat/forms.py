@@ -111,11 +111,15 @@ def _attach_drawio_support(entry: DATPart, widget: RepeatableTableWidget) -> Non
     attrs["data_dat_id"] = str(dat.pk)
     attrs["data_diagram_section_id"] = str(section.pk)
     attrs["data_likec4_create_url"] = reverse("diagrams:likec4_create")
-    attrs["data_archforge_enabled"] = bool(
+    archforge_enabled = bool(
         getattr(settings, "ARCHFORGE_INTERNAL_URL", "")
         and getattr(settings, "ARCHFORGE_CONNECTOR_SECRET", "")
     )
-    attrs["data_archforge_embed_url"] = reverse("archforge_proxy_root")
+    attrs["data_archforge_enabled"] = archforge_enabled
+    if archforge_enabled:
+        attrs["data_archforge_embed_url"] = reverse("archforge_proxy_root")
+    else:
+        attrs.pop("data_archforge_embed_url", None)
     attrs["data_drawio_section_slug"] = section.slug
     attrs["data_drawio_sub_section_slug"] = sub_section.slug
     placeholder_uuid = uuid.UUID(int=0)
@@ -604,17 +608,19 @@ class DATSubSectionForm(forms.Form):
     Form that exposes entries for a single DAT sub-section.
     """
 
-    def __init__(self, sub_section: DATSubSection, *args, user=None, **kwargs):
+    def __init__(self, sub_section: DATSubSection, *args, user=None, proposed_values=None, **kwargs):
         self.sub_section = sub_section
         self.user = user
         self.entries: list[dict[str, object]] = []
         super().__init__(*args, **kwargs)
         parts = sub_section.parts.order_by("order", "id")
+        if proposed_values is not None:
+            parts = parts.filter(pk__in=proposed_values)
         for part in parts:
             field_name = part.form_field_name()
             field = build_dat_part_field(part)
             self.fields[field_name] = field
-            initial_value = part.initial_value()
+            initial_value = part.initial_value() if proposed_values is None else proposed_values[str(part.pk)]
             if initial_value is not None:
                 self.initial[field_name] = initial_value
             self.entries.append(

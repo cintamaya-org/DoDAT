@@ -1904,6 +1904,16 @@ dmc-sidenav .sidenav.sidenav-fixed > li.sidenav-footer img {
     align-items: center;
 }
 
+.wf-notification__meta > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.wf-notification__meta .material-icons {
+    line-height: 1;
+}
+
 .wf-notification__details {
     margin-top: 0.35rem;
     color: #37474f;
@@ -3697,8 +3707,8 @@ body:has(dialog.dat-modal[open]) {
     justify-content: center;
     padding: 0;
     min-width: 32px;
-    width: 32px;
-    height: 32px;
+    width: 32px !important;
+    height: 32px !important;
     border-radius: 999px;
 }
 
@@ -3713,7 +3723,7 @@ body:has(dialog.dat-modal[open]) {
 }
 
 .dat-drawio-modal-header {
-    padding: 1rem 1.5rem;
+    padding: 0 1.5rem 1rem;
     border-bottom: 1px solid var(--cinta-color-rgba-black-008);
     display: flex;
     justify-content: space-between;
@@ -3820,6 +3830,7 @@ body:has(dialog.dat-modal[open]) {
 
 .modal.dat-drawio-modal .modal-content {
     max-height: calc(100vh - 2.5rem);
+    padding-bottom: 0;
 }
 
 .dat-overview-header {

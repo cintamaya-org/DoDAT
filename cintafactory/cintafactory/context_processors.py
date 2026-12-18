@@ -6,11 +6,15 @@ from __future__ import annotations
 
 from django.conf import settings
 
+from .theming import theme_branding_context
+
 
 def application_branding(_request):
-    return {
+    context = {
         "application_name": settings.APPLICATION_NAME,
     }
+    context.update(theme_branding_context())
+    return context
 
 
 def frontend_dev_logger(_request):

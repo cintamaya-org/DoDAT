@@ -16,10 +16,19 @@
 <script src="{% static 'js/tooltip_utils.js' %}" defer></script>
 <script src="{% static 'js/dat_workflow_diagram.js' %}" defer></script>
 <script src="{% static 'js/dat_detail_toggle.js' %}" defer></script>
+{% if doai_enabled %}
+  <link rel="stylesheet" href="{% static 'css/doai-integration.css' %}">
+  <script src="{% static 'js/doai-launcher.js' %}" defer></script>
+  {% if not dat.secure_export_requires_dual_admin_approval %}
+    <link rel="stylesheet" href="{% url 'doai:extension_asset' 'proposals.css' %}">
+    <script src="{% url 'doai:extension_asset' 'proposals.js' %}" defer></script>
+  {% endif %}
+{% endif %}
 {% if selected_section_slug == "validation" %}{% include 'workflows/partials/review_assets.html' %}{% endif %}
 {% endblock %}
 
 {% block content %}
+{% if doai_enabled %}{% include "doai/launcher.html" with dat=dat only %}{% endif %}
 {% include "dat/components/drawio_viewer_loader.html" %}
 
 <div class="card cinta-card cinta-card--transparent dat-detail-shell">
@@ -79,6 +88,9 @@
     {% endif %}
 
     <div class="dat-section-body">
+      {% if doai_enabled and not dat.secure_export_requires_dual_admin_approval %}
+        <div data-doai-proposals-url="{% url 'doai:proposals' %}?dat={{ dat.pk }}" hidden></div>
+      {% endif %}
       {% if selected_section_slug == "informations-generales" %}
         {% include "dat/partials/dat_overview.html" %}
       {% endif %}

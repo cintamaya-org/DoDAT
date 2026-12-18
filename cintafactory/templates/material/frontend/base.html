@@ -9,15 +9,25 @@
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0"/>
         {% block turbolinks-cache-control %}<meta name="turbolinks-cache-control" content="no-cache">{% endblock %}
         <title>{% block title %}{% endblock %} | {{ application_name }}</title>
-        {% block favicon %}<link href="{% static 'imgs/DoDat_logo.svg' %}" rel="icon" type="image/svg+xml">{% endblock %}
-        <link rel="preconnect" href="https://fonts.googleapis.com">
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-        <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+        {% block favicon %}
+          {% if theme_favicon_url %}
+            <link href="{{ theme_favicon_url }}" rel="icon">
+          {% else %}
+            <link href="{% static 'imgs/DoDat_logo.svg' %}" rel="icon" type="image/svg+xml">
+          {% endif %}
+        {% endblock %}
+        {% if not theme_bundle_enabled %}
+          <link rel="preconnect" href="https://fonts.googleapis.com">
+          <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+          <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+        {% endif %}
         {% block css %}
         {% include 'material/frontend/includes/material_css.html' %}
         <link rel="stylesheet" href="{% static 'css/global.css' %}">
         <link rel="stylesheet" href="{% static 'css/design-system.css' %}">
       {% endblock css %}
+      <link rel="stylesheet" href="{% url 'theme_tokens_css' %}">
+      <link rel="stylesheet" href="{% static 'dodat-theme/theme.css' %}">
       {% block js %}{% include 'material/frontend/includes/material_js.html' %}{% endblock js %}
       <script src="{% static 'js/user_form.js' %}" defer></script>
       <script src="{% static 'js/topbar_search.js' %}" defer></script>
@@ -41,10 +51,18 @@
             <dmc-sidenav id="app-sidebar" class="app-sidebar" aria-label="{% trans 'Navigation principale' %}">
               <div class="app-brand">
                 <a class="app-brand__link" href="{% url 'dat:my_list' %}">
-                  <img class="app-brand__mark" src="{% static 'imgs/DoDat_logo.svg' %}" width="36" height="36" alt="" aria-hidden="true">
+                  {% if theme_mark_url or theme_logo_url %}
+                    <img class="app-brand__mark" src="{{ theme_mark_url|default:theme_logo_url }}" width="36" height="36" alt="" aria-hidden="true">
+                  {% else %}
+                    <img class="app-brand__mark" src="{% static 'imgs/DoDat_logo.svg' %}" width="36" height="36" alt="" aria-hidden="true">
+                  {% endif %}
                   <span class="app-brand__copy">
                     <strong>DoDat</strong>
-                    <small>Cintamaya</small>
+                    {% if theme_bundle_enabled %}
+                      {% if theme_brand_label %}<small>{{ theme_brand_label }}</small>{% endif %}
+                    {% else %}
+                      <small>Cintamaya</small>
+                    {% endif %}
                   </span>
                 </a>
                 <button
@@ -73,6 +91,19 @@
                             <li>{% include module.menu with module=module %}</li>
                           {% endif %}
                         {% endfor %}
+                        {% if doai_enabled and request.user.is_authenticated %}
+                          <li>
+                            <div class="module-menu">
+                              <div class="module-menu__header">
+                                <a class="module-menu__link" href="{% url 'doai:chat' %}"
+                                   {% if request.resolver_match.view_name == 'doai:chat' %}aria-current="page"{% endif %}>
+                                  <span class="module-menu__icon"><i class="material-icons" aria-hidden="true">auto_awesome</i></span>
+                                  <span class="module-menu__title">DoAI</span>
+                                </a>
+                              </div>
+                            </div>
+                          </li>
+                        {% endif %}
                       {% endblock sidenav_items %}
                     </ul>
                   </li>

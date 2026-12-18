@@ -41,6 +41,7 @@ _SETTINGS_API_PREFIX = "settings/api/"
 _SETTINGS_SKILL = re.compile(r"harness/skills/(?i:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
 _SETTINGS_METHODS = {
     "config/prompts": {"GET", "HEAD", "PUT"},
+    "config/chat-providers": {"GET", "HEAD", "PUT"},
     "config/providers/openrouter": {"GET", "HEAD", "PUT"},
     "config/providers/ollama": {"GET", "HEAD", "PUT"},
     "harness/config": {"GET", "HEAD", "PUT"},
@@ -328,6 +329,9 @@ def archforge_proxy(request, path=""):
     request_id = _request_id(request)
     path = path or ""
     settings_request = path == "settings" or path.startswith(_SETTINGS_API_PREFIX)
+    if not _connector_enabled():
+        _log(logging.INFO, "ArchForge integration is disabled", request_id, method=request.method)
+        return _with_request_id(HttpResponse(status=404), request_id)
     if settings_request and not (request.user.is_active and request.user.is_superuser):
         return _with_request_id(HttpResponse(status=403), request_id)
     _log(
@@ -340,10 +344,6 @@ def archforge_proxy(request, path=""):
         archforge_configured=_connector_enabled(),
         diagram_id=request.GET.get("diagram_id") or None,
     )
-    if not _connector_enabled():
-        _log(logging.ERROR, "ArchForge connector is not configured", request_id, method=request.method)
-        response = JsonResponse({"detail": "ArchForge connector is not configured."}, status=503)
-        return _with_request_id(response, request_id)
     if not _safe_path(path):
         _log(logging.WARNING, "ArchForge connector rejected unsafe path", request_id, path="[redacted]")
         return _with_request_id(HttpResponse(status=404), request_id)
