@@ -123,6 +123,7 @@ class ThemeBundleTests(SimpleTestCase):
             cached = self.client.get(reverse("theme_tokens_css"), HTTP_IF_NONE_MATCH=response["ETag"])
             self.assertEqual(cached.status_code, 304)
 
+    @override_settings(SESSION_ENGINE="django.contrib.sessions.backends.signed_cookies")
     def test_login_loads_theme_after_application_styles(self):
         with override_settings(DODAT_THEME_DIR=None):
             clear_theme_cache()
