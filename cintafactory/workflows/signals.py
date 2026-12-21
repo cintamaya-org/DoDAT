@@ -10,8 +10,7 @@ from django.db.models.signals import m2m_changed, post_migrate
 from django.dispatch import receiver
 from diagrams.models import DrawIODiagram, LikeC4Diagram
 
-from .graph_config import load_graph, publish_graph
-from .models import Workflow
+from .sync import upgrade_legacy_workflows
 
 
 def track_diagram_sections(sender, instance, action, **kwargs):
@@ -40,13 +39,11 @@ logger = logging.getLogger(__name__)
 
 @receiver(post_migrate)
 def sync_workflows_on_migrate(sender, **kwargs):
-    """Bootstrap the first publication. Later switches require sync_workflows."""
+    """Upgrade legacy DATs after migrations. Later graph switches require sync_workflows."""
     if getattr(sender, "label", None) != "workflows":
         return
 
     try:
-        if Workflow.objects.filter(code="dat-validation", active_version__isnull=False).exists():
-            return
-        publish_graph(load_graph(), only_if_unpublished=True)
+        upgrade_legacy_workflows()
     except Exception:
         logger.exception("Unable to synchronise workflow definitions after migrations.")

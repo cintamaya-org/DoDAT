@@ -27,6 +27,7 @@ python "$MANAGE_PY" wait_for_database --timeout "${DATABASE_WAIT_TIMEOUT:-120}"
 if [ "${RUN_MIGRATIONS:-1}" = "1" ]; then
   echo "Migrating..."
   python "$MANAGE_PY" migrate --noinput
+  python "$MANAGE_PY" sync_workflows --upgrade-legacy
 fi
 
 

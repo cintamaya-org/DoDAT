@@ -152,7 +152,7 @@ Les fichiers externes utilisent la fusion Compose `!override` pour retirer uniqu
 
 Utiliser au minimum `DATABASE_SSLMODE=require` pour une base externe sur un réseau non totalement isolé. `require` chiffre la connexion, mais ne vérifie pas l'autorité de certification ni le nom d'hôte. Préférer `verify-full` lorsque le certificat et l'autorité de certification sont disponibles dans l'image ; `verify-ca` vérifie l'autorité sans vérifier le nom d'hôte. Réserver `disable` à un réseau maîtrisé et isolé. Ne pas utiliser `prefer` comme choix explicite pour une base externe si le chiffrement est obligatoire.
 
-Le démarrage appelle `wait_for_database` et n'inscrit pas les mots de passe dans les logs. Avec `RUN_MIGRATIONS=1`, les migrations sont exécutées après que la connexion est disponible ; leur responsabilité et leur fenêtre d'exécution restent à définir par l'exploitant de la base externe.
+Le démarrage appelle `wait_for_database` et n'inscrit pas les mots de passe dans les logs. Avec `RUN_MIGRATIONS=1`, les migrations sont exécutées après que la connexion est disponible. La commande `sync_workflows --upgrade-legacy` finalise ensuite la bascule automatique des anciens circuits vers le graphe actif avant le démarrage de l'application. L'exploitant de la base externe définit la fenêtre d'exécution des migrations.
 
 ## Sécurité HTTP et secrets
 

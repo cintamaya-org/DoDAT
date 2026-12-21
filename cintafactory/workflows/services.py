@@ -41,6 +41,7 @@ class WorkflowMigrationResult:
     target_version: int
     examined: int
     migrated: int
+    archived: int = 0
 
 
 def ensure_workflow_instance(obj: Any, *, workflow_code: str = "dat-validation") -> WorkflowInstance:
@@ -449,6 +450,65 @@ def restart_dat(workflow, dat, instance=None, *, actor=None, defer_reconciliatio
         get_workflow_adapter(dat).project_state(dat, instance.current_state, actor=actor)
     else:
         _reconcile(instance, dat, actor=actor)
+
+
+def upgrade_legacy_dat_instances(workflow, *, preview=False):
+    """Move legacy and unpinned DATs to the published graph under the publication lock."""
+    from dat.models import DAT
+    from .graph_engine import _execution, actor_name, is_graph
+
+    legacy_version_ids = [
+        version.pk for version in workflow.versions.all()
+        if version.specification.get("schema_version") != 2
+    ]
+    graph_pins = _pins_for_dat(workflow).exclude(definition_version_id__in=legacy_version_ids)
+    candidates = DAT.objects.exclude(Exists(graph_pins)).order_by("pk")
+    restarted = archived = 0
+
+    with _execution():
+        for dat_id in candidates.values_list("pk", flat=True).iterator(chunk_size=100):
+            instances = workflow.instances.filter(
+                content_type_id=workflow.content_type_id, object_id=str(dat_id),
+            )
+            dats = DAT.objects.filter(pk=dat_id)
+            if not preview:
+                instances = instances.select_for_update()
+                dats = dats.select_for_update()
+            instance = instances.first()
+            dat = dats.first()
+            if dat is None or (instance is not None and is_graph(instance)):
+                continue
+
+            state = instance.current_state if instance is not None else dat.status
+            if state not in TERMINAL_STATES:
+                restarted += 1
+                if not preview:
+                    restart_dat(workflow, dat, instance, defer_reconciliation=True)
+                continue
+
+            archived += 1
+            if preview:
+                continue
+            previous_version = instance.definition_version.version if instance is not None else None
+            if instance is None:
+                instance = _initial_instance(dat, workflow)
+                instance.save(force_insert=True)
+            else:
+                # Preserve terminal outcomes without inventing approvals for the new graph.
+                instance.node_attempts.filter(is_current=True).update(is_current=False, status="superseded")
+                instance.definition_version = workflow.active_version
+                instance.data = {"archived": True}
+                instance.save(update_fields=["definition_version", "data", "updated_at"])
+            get_workflow_adapter(dat).project_state(dat, state)
+            WorkflowTransitionEvent.objects.create(
+                instance=instance, event="workflow-migrated", from_state=state, to_state=state,
+                actor_display=actor_name(None),
+                metadata={"from_version": previous_version, "to_version": workflow.active_version.version, "archived": True},
+            )
+
+    return WorkflowMigrationResult(
+        workflow.code, workflow.active_version.version, restarted + archived, restarted, archived,
+    )
 
 
 def _restart_graph_instances(workflow, *, object_ids=None, actor=None, preview=False):
