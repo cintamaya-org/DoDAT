@@ -160,14 +160,15 @@ class DiagramAuthorizationSecurityTests(TestCase):
         settings_url = "/integrations/archforge/settings"
         prompts_url = settings_url + "/api/config/prompts"
         chat_providers_url = settings_url + "/api/config/chat-providers"
+        endpoints_url = settings_url + "/api/config/providers/openrouter/endpoints"
         csrf_url = settings_url + "/api/csrf-token"
         staff = get_user_model().objects.create_user(username="settings-staff", is_staff=True, role=self.owner.role)
 
-        for path in (settings_url, prompts_url, chat_providers_url, csrf_url):
+        for path in (settings_url, prompts_url, chat_providers_url, endpoints_url, csrf_url):
             self.assertEqual(client.get(path).status_code, 302)
         for user in (self.assignee, self.dat_admin, staff):
             client.force_login(user)
-            for path in (settings_url, prompts_url, chat_providers_url, csrf_url):
+            for path in (settings_url, prompts_url, chat_providers_url, endpoints_url, csrf_url):
                 with self.subTest(user=user.username, path=path):
                     self.assertEqual(client.get(path).status_code, 403)
         upstream.assert_not_called()
@@ -189,6 +190,7 @@ class DiagramAuthorizationSecurityTests(TestCase):
         token = client.get(csrf_url).json()["csrf_token"]
         self.assertEqual(client.delete(settings_url + "/api/diagrams", HTTP_X_CSRFTOKEN=token).status_code, 404)
         self.assertEqual(client.post(prompts_url, HTTP_X_CSRFTOKEN=token).status_code, 404)
+        self.assertEqual(client.put(endpoints_url, "{}", content_type="application/json", HTTP_X_CSRFTOKEN=token).status_code, 404)
         upstream.assert_not_called()
 
         upstream.return_value.headers = {"Content-Type": "application/json"}
@@ -211,6 +213,17 @@ class DiagramAuthorizationSecurityTests(TestCase):
 
         self.assertEqual(client.get(chat_providers_url).status_code, 200)
         self.assertEqual(upstream.call_args.args[0].full_url, "http://frontend-dodat/api/config/chat-providers")
+        self.assertEqual(client.get(endpoints_url, {"model": "deepseek/deepseek-v3"}).status_code, 200)
+        forwarded = upstream.call_args.args[0]
+        target = "/api/config/providers/openrouter/endpoints?model=deepseek%2Fdeepseek-v3"
+        self.assertEqual(forwarded.full_url, "http://frontend-dodat" + target)
+        self.assertEqual(forwarded.get_header("X-dodat-diagram-id"), scope)
+        signature_payload = "\n".join((
+            forwarded.get_header("X-dodat-timestamp"), "GET", target, str(self.global_admin.pk),
+            scope, "", hashlib.sha256(b"").hexdigest(),
+        ))
+        signature = hmac.new(key, signature_payload.encode(), hashlib.sha256).hexdigest()
+        self.assertEqual(forwarded.get_header("X-dodat-signature"), signature)
         upstream.return_value.status = 204
         upstream.return_value.read.return_value = b""
         response = client.put(chat_providers_url, provider_payload, content_type="application/json", HTTP_X_CSRFTOKEN=token)

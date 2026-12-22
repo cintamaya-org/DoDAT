@@ -43,6 +43,7 @@ _SETTINGS_METHODS = {
     "config/prompts": {"GET", "HEAD", "PUT"},
     "config/chat-providers": {"GET", "HEAD", "PUT"},
     "config/providers/openrouter": {"GET", "HEAD", "PUT"},
+    "config/providers/openrouter/endpoints": {"GET", "HEAD"},
     "config/providers/ollama": {"GET", "HEAD", "PUT"},
     "harness/config": {"GET", "HEAD", "PUT"},
     "harness/tools": {"GET", "HEAD"},
