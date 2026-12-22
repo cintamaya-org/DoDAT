@@ -111,11 +111,12 @@ services:
       - app-internal
 
   drawio:
-    image: jgraph/drawio
+    image: ${DODAT_DRAWIO_IMAGE:-jgraph/drawio}
     container_name: ${APP_NAME}_drawio
     restart: unless-stopped
     environment:
       EXPORT_URL: http://drawio-export:8000/export
+      DRAWIO_SELF_CONTAINED:
     expose:
       - "8080"
     depends_on:

@@ -235,7 +235,7 @@ def _build_embed_url(
     base_path = base_parts.path or "/"
     base_query = "&".join(
         pair for pair in base_parts.query.split("&")
-        if unquote(pair.partition("=")[0]) != "archforgeBridge"
+        if unquote(pair.partition("=")[0]) not in {"archforgeBridge", "archforgeSession"}
     )
     libs = settings.DRAWIO_LIBS or DRAWIO_DEFAULT_LIBS
     params = {
@@ -249,6 +249,9 @@ def _build_embed_url(
         "libs": libs,
         "archforgeBridge": "1" if archforge_bridge else "0",
     }
+    if archforge_bridge:
+        # A stock Draw.io document may still be cached after switching images.
+        params["archforgeSession"] = uuid4().hex
     query = urlencode(params)
     if library_urls:
         encoded = ";".join(f"U{quote(url, safe='')}" for url in library_urls)
@@ -1054,6 +1057,8 @@ def drawio_proxy(request, path: str = ""):
                 header_val = resp.headers.get(header_name)
                 if header_val:
                     response[header_name] = header_val
+            if normalized_path in {"", "index.html", "studio-bridge.js"}:
+                response["Cache-Control"] = "no-store"
             return response
     except Exception as exc:  # pragma: no cover - network/runtime failures
         logger.warning("draw.io proxy failed for %s: %s", upstream, exc)

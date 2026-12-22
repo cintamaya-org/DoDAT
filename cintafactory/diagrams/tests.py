@@ -333,13 +333,24 @@ class DrawioProxyEditorModeTests(SimpleTestCase):
         response = upstream.return_value.__enter__.return_value
         response.status = 200
         response.read.return_value = b"<html></html>"
-        response.headers = {"Content-Type": "text/html"}
+        response.headers = {"Content-Type": "text/html", "Cache-Control": "public, max-age=3600"}
         for mode in ("0", "1"):
             with self.subTest(mode=mode):
                 query = f"embed=1&archforgeBridge={mode}"
                 result = self.client.get(f"{reverse('diagrams:drawio_proxy_root')}?{query}")
                 self.assertEqual(result.status_code, 200)
+                self.assertEqual(result["Cache-Control"], "no-store")
                 self.assertEqual(upstream.call_args.args[0].full_url, f"http://drawio:8080?{query}")
+
+    @patch("diagrams.views.urlopen")
+    def test_archforge_bridge_script_is_not_cached(self, upstream):
+        response = upstream.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b"/* bridge */"
+        response.headers = {"Content-Type": "text/javascript", "Cache-Control": "public, max-age=3600"}
+        result = self.client.get(reverse("diagrams:drawio_proxy", kwargs={"path": "studio-bridge.js"}))
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result["Cache-Control"], "no-store")
 
 
 class ProxySecurityTests(TestCase):

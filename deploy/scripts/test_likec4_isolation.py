@@ -18,10 +18,12 @@ STACKS = [
 ]
 
 
-def check_stack(files, uid):
+def check_stack(files, uid, drawio_image=None):
     env = {"PATH": os.environ["PATH"], "APP_UID": uid, "APP_GID": uid,
            "APP_NAME": "isolation_check", "HOST_PORT": "8100", "APP_PORT": "8000",
            "DJANGO_SETTINGS_MODULE": "cintafactory.settings", "APP_MODULE": "cintafactory.wsgi:application"}
+    if drawio_image:
+        env.update(DODAT_DRAWIO_IMAGE=drawio_image, DRAWIO_SELF_CONTAINED="1")
     # Supply throwaway values only to mandatory substitutions; defaults retain
     # their real shape. Never print rendered environments or read local .env.
     for path in ROOT.rglob("*compose*.yml"):
@@ -37,6 +39,10 @@ def check_stack(files, uid):
         raise AssertionError(f"Compose configuration failed for {files}: {result.stderr}")
     config = json.loads(result.stdout)
     services = config["services"]
+    if files[0] == "docker-compose.yml":
+        assert services["drawio"]["image"] == (drawio_image or "jgraph/drawio")
+        if drawio_image:
+            assert services["drawio"]["environment"]["DRAWIO_SELF_CONTAINED"] == "1"
     for name in ("likec4", "likec4-exporter", "likec4-codegen", "likec4-png"):
         if name not in services:
             assert name == "likec4-exporter" and files == ["likec4/docker-compose.yml"]
@@ -86,3 +92,5 @@ if __name__ == "__main__":
         for uid in ("1000", "2001"):
             check_stack(stack, uid)
         print(f"PASS: {' + '.join(stack)} (default and custom UID/GID)")
+    check_stack(["docker-compose.yml", "deploy/demo/docker-compose.demo.yml"], "1000", "archforge-drawio:test")
+    print("PASS: demo deployment accepts the ArchForge Draw.io image")

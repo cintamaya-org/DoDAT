@@ -240,6 +240,10 @@ class DiagramAuthorizationSecurityTests(TestCase):
         drawio_url = config.json()["drawioUrl"]
         self.assertTrue(drawio_url.startswith("http://testserver/diagrams/drawio/proxy/?"))
         self.assertEqual(parse_qs(urlsplit(drawio_url).query)["archforgeBridge"], ["1"])
+        session = parse_qs(urlsplit(drawio_url).query)["archforgeSession"]
+        self.assertRegex(session[0], r"^[0-9a-f]{32}$")
+        next_config = client.get(root + "integrations/dodat/editor-config", query)
+        self.assertNotEqual(parse_qs(urlsplit(next_config.json()["drawioUrl"]).query)["archforgeSession"], session)
         url = root + f"chats/chat?diagram_id={diagram.pk}"
         self.assertEqual(client.put(url, "{}", content_type="application/json").status_code, 403)
         workspace = root + f"integrations/dodat/workspace?diagram_id={diagram.pk}"

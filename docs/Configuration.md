@@ -216,6 +216,8 @@ Réglages Django `DAT_ATTACHMENT_MAX_SIZE_BYTES`, `ATTACHMENT_QUARANTINE_ENABLED
 | --- | --- | --- |
 | `DRAWIO_BASE_URL` | `http://drawio:8080` | URL interne. |
 | `DRAWIO_PUBLIC_URL` | URL interne | URL navigateur ou proxy Django. |
+| `DODAT_DRAWIO_IMAGE` | `jgraph/drawio` | Image du service Draw.io. Avec ArchForge, sélectionner son image Draw.io contenant `studio-bridge.js`. |
+| `DRAWIO_SELF_CONTAINED` | Non défini | Activer avec `1` lorsque le service utilise l'image Draw.io d'ArchForge. |
 | `DRAWIO_LIBS` | `general` | Bibliothèques intégrées. |
 | `DRAWIO_CLIBS` | Vide | URLs de bibliothèques XML, séparées par virgules. |
 | `DRAWIO_EXPORT_DELETE_OLD` | `1` | Nettoyage anciens exports. |
